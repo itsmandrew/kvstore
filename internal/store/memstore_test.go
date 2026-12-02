@@ -107,3 +107,49 @@ func TestMemStore_EmptyValueVsMissingKey(t *testing.T) {
 		t.Errorf("Get(missing) error = %v, want %v", err, ErrNotFound)
 	}
 }
+
+func TestMemStore_PutCopiesValue(t *testing.T) {
+	s := NewMemStore()
+	t.Cleanup(func() { _ = s.Close() })
+
+	value := []byte("andrew")
+	if err := s.Put([]byte("name"), value); err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+
+	value[0] = 'X'
+
+	got, err := s.Get([]byte("name"))
+	if err != nil {
+		t.Fatalf("Get() error = %v", err)
+	}
+
+	if !bytes.Equal(got, []byte("andrew")) {
+		t.Fatalf("Get() = %q, want %q: store shares memory with the caller", got, "andrew")
+	}
+}
+
+func TestMemStore_GetCopiesValue(t *testing.T) {
+	s := NewMemStore()
+	t.Cleanup(func() { _ = s.Close() })
+
+	if err := s.Put([]byte("name"), []byte("andrew")); err != nil {
+		t.Fatalf("Put() error: %v", err)
+	}
+
+	got, err := s.Get([]byte("name"))
+	if err != nil {
+		t.Fatalf("Get() error: %v", err)
+	}
+
+	got[0] = 'X'
+
+	got, err = s.Get([]byte("name"))
+	if err != nil {
+		t.Fatalf("Get() error: %v", err)
+	}
+
+	if !bytes.Equal(got, []byte("andrew")) {
+		t.Fatalf("Get() = %q, want %q: store shares memory with the caller", got, "andrew")
+	}
+}

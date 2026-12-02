@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"sync"
 )
 
@@ -19,7 +20,7 @@ func (m *MemStore) Put(key, value []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.data[string(key)] = value
+	m.data[string(key)] = bytes.Clone(value)
 	return nil
 }
 
@@ -28,11 +29,12 @@ func (m *MemStore) Get(key []byte) ([]byte, error) {
 	defer m.mu.RUnlock()
 
 	val, exists := m.data[string(key)]
+
 	if !exists {
 		return nil, ErrNotFound
 	}
 
-	return val, nil
+	return bytes.Clone(val), nil
 }
 
 func (m *MemStore) Delete(key []byte) error {
