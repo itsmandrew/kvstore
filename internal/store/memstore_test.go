@@ -3,6 +3,8 @@ package store
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 )
 
@@ -152,4 +154,46 @@ func TestMemStore_GetCopiesValue(t *testing.T) {
 	if !bytes.Equal(got, []byte("andrew")) {
 		t.Fatalf("Get() = %q, want %q: store shares memory with the caller", got, "andrew")
 	}
+}
+
+func TestMemStore_Concurrent(t *testing.T) {
+	s := NewMemStore()
+	t.Cleanup(func() { _ = s.Close() })
+
+	// Counter for "how many goroutines are still running" w/o this the test would finish
+	// before the goroutines do
+	var wg sync.WaitGroup
+
+	// Loop that runs 50 times, each pass starts one goroutine
+	for i := range 50 {
+		wg.Add(1)
+		// go starts the function that follows in a new goroutine (lightweight thread) that
+		// runs at the same time as others.
+		go func(i int) {
+
+			// Subtracts 1 from the counter when this goroutine finishes, defer
+			// makes it happen even if the function exits early
+			defer wg.Done()
+
+			for j := range 200 {
+				// Only 10 keys, so the 50 goroutines keep hitting the same ones.
+				key := fmt.Appendf(nil, "key-%d", j%10)
+				value := fmt.Appendf(nil, "value-%d-%d", i, j)
+
+				if err := s.Put(key, value); err != nil {
+					t.Errorf("Put() error: %v", err)
+				}
+
+				// Another goroutine may have deleted the key, so ErrNotFound is fine.
+				if _, err := s.Get(key); err != nil && !errors.Is(err, ErrNotFound) {
+					t.Errorf("Get() error: %v", err)
+				}
+
+				if err := s.Delete(key); err != nil {
+					t.Errorf("Delete() error: %v", err)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
 }
