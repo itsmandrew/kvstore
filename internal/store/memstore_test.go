@@ -76,3 +76,34 @@ func TestMemStore_GetMissingKey(t *testing.T) {
 		t.Errorf("Get() error = %v, want %v", err, ErrNotFound)
 	}
 }
+
+func TestMemStore_DeleteMissingKey(t *testing.T) {
+	s := NewMemStore()
+	t.Cleanup(func() { _ = s.Close() })
+
+	if err := s.Delete([]byte("never-stored")); err != nil {
+		t.Errorf("Delete() error = %v, want nil", err)
+	}
+}
+
+func TestMemStore_EmptyValueVsMissingKey(t *testing.T) {
+	s := NewMemStore()
+	t.Cleanup(func() { _ = s.Close() })
+
+	if err := s.Put([]byte("empty"), []byte{}); err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+
+	got, err := s.Get([]byte("empty"))
+	if err != nil {
+		t.Fatalf("Get(empty) error = %v, want nil", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("Get(empty) = %q, want empty value", got)
+	}
+
+	_, err = s.Get([]byte("missing"))
+	if !errors.Is(err, ErrNotFound) {
+		t.Errorf("Get(missing) error = %v, want %v", err, ErrNotFound)
+	}
+}
