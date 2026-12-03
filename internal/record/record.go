@@ -1,5 +1,7 @@
 package record
 
+import "errors"
+
 // Type says what a record does
 type Type uint8
 
@@ -17,3 +19,6 @@ type Record struct {
 	Key   []byte
 	Value []byte
 }
+
+// ErrCorrupt means a record's checksum did not match its contents
+var ErrCorrupt = errors.New("record: corrupt")

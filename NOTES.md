@@ -74,3 +74,21 @@ crc - a checksum over the rest. it tells you whether the record was written comp
 
 What the checksum protects against?
 If power dies while writing a record, only part of it reaches the disk. On restart, the checksum won't match, so you know that record is incomplete or corrupt. Then you can stop replaying and ignore it, instead of loading garbage into your store.
+
+The checksum is a fingerprint of the record's contents.
+
+When writing (Encode)
+1. Build the cord: lengths, type, key and value.
+2. Run all those bytes through the CRC math. You get a 4-byte numberr.
+3. Store that number at the front of the record.
+
+When reading (Decode)
+1. Read the record back from the file.
+2. Run the same bytes through the same math, which gives you a new number.
+3. Compare it with the number stored at the front:
+  - Same: the record is exactly was written
+  - Different: something changed, Return ErrCorrupt
+
+write: bytes -> CRC math -> 0xA1B2C3D4 (saved with the record)
+read: bytes -> CRC math -> 0xA1B2C3D4 == saved? OK
+                        -> 0xFFFF000 != saved? corrupt
