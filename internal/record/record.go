@@ -20,5 +20,11 @@ type Record struct {
 	Value []byte
 }
 
+// MaxRecordSize is the largest allowed key plus value, in bytes
+const MaxRecordSize = 16 << 20 // 16MiB
+
 // ErrCorrupt means a record's checksum did not match its contents
 var ErrCorrupt = errors.New("record: corrupt")
+
+// ErrTooLarge means a record's lengths exceed MaxRecordSize
+var ErrTooLarge = errors.New("record: too large")

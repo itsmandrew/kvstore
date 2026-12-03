@@ -92,3 +92,16 @@ When reading (Decode)
 write: bytes -> CRC math -> 0xA1B2C3D4 (saved with the record)
 read: bytes -> CRC math -> 0xA1B2C3D4 == saved? OK
                         -> 0xFFFF000 != saved? corrupt
+
+How this ties in a big sense?
+
+A database promises that data you were told is saved won't be lost or silently wrong, even if the power cuts out.
+
+The problem: memory is fast but disappears on a crash. Disk keeps data but is slow, and a crash can leave a write half-done.
+
+What this gives you:
+- Durability: every change is written to disk first, so it can be replayed after a crash
+- Trust in what's on disk: the checksum separates a good record from a half-written or damaged one, without it, replay would load garbage and you wouldn't show.
+- Knowing where to stop: after a crash, the log's last record may be cut off. The error types tell you to keep everything before it and discard that last one.
+
+Real databases like SQLite, Postgres and LevelDB rely on the same idea. This step is the foundation that the rest of your project builds on: WAL, crash recovery and compaction.

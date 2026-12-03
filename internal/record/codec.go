@@ -50,6 +50,10 @@ func Decode(rd io.Reader) (Record, error) {
 	keyLen := int(binary.LittleEndian.Uint32(header[4:]))
 	valLen := int(binary.LittleEndian.Uint32(header[8:]))
 
+	if keyLen+valLen > MaxRecordSize {
+		return Record{}, ErrTooLarge
+	}
+
 	// Buffer for both the key and value
 	body := make([]byte, keyLen+valLen)
 

@@ -2,7 +2,9 @@ package record
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
+	"io"
 	"testing"
 )
 
@@ -59,4 +61,43 @@ func TestDecodeCorrupt(t *testing.T) {
 	if !errors.Is(err, ErrCorrupt) {
 		t.Errorf("Decode() error = %v, want %v", err, ErrCorrupt)
 	}
+}
+
+func TestDecodeCleanEOF(t *testing.T) {
+	_, err := Decode(bytes.NewReader(nil))
+	if !errors.Is(err, io.EOF) {
+		t.Errorf("Decode() error = %v, want %v", err, io.EOF)
+	}
+}
+
+func TestDecodeTruncatedHeader(t *testing.T) {
+	data := Encode(Record{Type: TypePut, Key: []byte("name"), Value: []byte("andrew")})
+
+	_, err := Decode(bytes.NewReader(data[:5]))
+
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("Decode() error = %v, want %v", err, io.ErrUnexpectedEOF)
+	}
+
+}
+
+func TestDecodeTruncatedBody(t *testing.T) {
+	data := Encode(Record{Type: TypePut, Key: []byte("name"), Value: []byte("andrew")})
+
+	_, err := Decode(bytes.NewReader(data[:headerSize+1]))
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("Decode() error = %v, want %v", err, io.ErrUnexpectedEOF)
+	}
+}
+
+func TestDecodeTooLarge(t *testing.T) {
+	data := Encode(Record{Type: TypePut, Key: []byte("name"), Value: []byte("andrew")})
+
+	binary.LittleEndian.PutUint32(data[8:], MaxRecordSize+1)
+
+	_, err := Decode(bytes.NewReader(data))
+	if !errors.Is(err, ErrTooLarge) {
+		t.Errorf("Decode() error = %v, want %v", err, ErrTooLarge)
+	}
+
 }
