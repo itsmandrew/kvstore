@@ -52,3 +52,25 @@ RWMutex has two kinds of locks
 - Write Lock, Lock(), Unlock(), one writer, with no readers or other writers
 
 My plan is single writer, many readers.
+
+More...
+- Go slice shares memory; a pointer to an array, a length, and a capacity. Copying a slice copies the header, not the array. So two slices can point at the same bytes.
+
+
+## Step 3: Record encoding
+
+A record is one entry in the WAL: a single Put or Delete, turned into bytes you can write to the file.
+
+Why you need it?
+A file is just a stream of bytes, with no boundaries. If you write Put(a, 1) and then Put(b, 2), you'd get something like a1b2. When you read it back, you can't tell where one operation ends and the next begins.
+
+A record adds structure so you can read the file back correctly"
+[crc][keylen][valLen][type][key][value]
+
+type - put or delete
+keyLen, valLen - says how many bytes to read for thee key and value, so you know where the next record starts
+key, value - the actual data
+crc - a checksum over the rest. it tells you whether the record was written completely and correctly
+
+What the checksum protects against?
+If power dies while writing a record, only part of it reaches the disk. On restart, the checksum won't match, so you know that record is incomplete or corrupt. Then you can stop replaying and ignore it, instead of loading garbage into your store.
