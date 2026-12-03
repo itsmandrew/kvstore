@@ -41,7 +41,7 @@ func Decode(rd io.Reader) (Record, error) {
 	// 13-byte buffer to read into
 	header := make([]byte, headerSize)
 
-	// Keeps reading until buffer is full, plain Read may return fewer bytes
+	// Fills in header from the reader. ReadFull keeps calling until buffer is full
 	if _, err := io.ReadFull(rd, header); err != nil {
 		return Record{}, err
 	}
