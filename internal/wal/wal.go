@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"time"
 
 	"github.com/itsmandrew/kvstore/internal/record"
 )
@@ -17,6 +18,8 @@ const (
 
 	// SyncNever leaves flushing to the operating system
 	SyncNever
+
+	syncInterval
 )
 
 // Option changes how a WAL is opened
@@ -29,6 +32,13 @@ func WithSyncPolicy(p SyncPolicy) Option {
 	}
 }
 
+func WithSyncInterval(d time.Duration) Option {
+	return func(w *WAL) {
+		w.policy = syncInterval
+		w.interval = d
+	}
+}
+
 // file is what WAL needs from a file. *os.File satisfies it
 type file interface {
 	io.ReadWriteSeeker
@@ -38,8 +48,11 @@ type file interface {
 
 // WAL is an append-only log of records
 type WAL struct {
-	f      file
-	policy SyncPolicy
+	f        file
+	policy   SyncPolicy
+	interval time.Duration
+	stop     chan struct{}
+	done     chan struct{}
 }
 
 // Open opens the log at path, creating if needed.
@@ -61,6 +74,10 @@ func Open(path string, opts ...Option) (*WAL, error) {
 		opt(w)
 	}
 
+	if w.policy == syncInterval {
+		w.startSyncLoop()
+	}
+
 	return w, nil
 }
 
@@ -80,9 +97,10 @@ func (w *WAL) Append(r record.Record) error {
 		return err
 	}
 
-	if w.policy == SyncNever {
+	if w.policy != SyncAlways {
 		return nil
 	}
+
 	// Force the data to disk before reporting success
 	return w.f.Sync()
 }
@@ -118,5 +136,36 @@ func (w *WAL) Replay(fn func(record.Record) error) error {
 
 // Close closes the log file.
 func (w *WAL) Close() error {
+	if w.stop != nil {
+		close(w.stop)
+		<-w.done
+		w.stop = nil
+
+		if err := w.f.Sync(); err != nil {
+			return errors.Join(err, w.f.Close())
+		}
+
+	}
 	return w.f.Close()
+}
+
+func (w *WAL) startSyncLoop() {
+	w.stop = make(chan struct{})
+	w.done = make(chan struct{})
+
+	go func() {
+		ticker := time.NewTicker(w.interval) // Rings every interval
+
+		defer ticker.Stop()
+		defer close(w.done) // Announce we have stopped
+
+		for {
+			select {
+			case <-ticker.C:
+				_ = w.f.Sync()
+			case <-w.stop:
+				return
+			}
+		}
+	}()
 }

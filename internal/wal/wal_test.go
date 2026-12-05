@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/itsmandrew/kvstore/internal/record"
 )
@@ -71,6 +72,21 @@ type fakeFile struct {
 	calls []string
 }
 
+type signalFile struct {
+	file
+	synced chan struct{}
+}
+
+func (f *signalFile) Sync() error {
+	select {
+	case f.synced <- struct{}{}:
+	default: // signal is waiting
+	}
+	return nil
+}
+
+func (f *signalFile) Close() error { return nil }
+
 func (f *fakeFile) Write(p []byte) (int, error) {
 	f.calls = append(f.calls, "write")
 	return len(p), nil
@@ -79,6 +95,36 @@ func (f *fakeFile) Write(p []byte) (int, error) {
 func (f *fakeFile) Sync() error {
 	f.calls = append(f.calls, "sync")
 	return nil
+}
+
+func TestSyncIntervalSyncsUntilClose(t *testing.T) {
+	f := &signalFile{synced: make(chan struct{}, 1)}
+	w := &WAL{f: f}
+
+	WithSyncInterval(time.Millisecond)(w)
+	w.startSyncLoop()
+
+	select {
+	case <-f.synced:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no background sync")
+	}
+
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+
+	select { // Clear any signal sent before Close returned
+	case <-f.synced:
+	default:
+	}
+
+	select {
+	case <-f.synced:
+		t.Error("synced after Close: goroutine still running")
+	case <-time.After(20 * time.Millisecond):
+	}
+
 }
 
 func TestAppendSyncs(t *testing.T) {
@@ -117,6 +163,24 @@ func TestOpenWithSyncPolicy(t *testing.T) {
 
 	if w.policy != SyncNever {
 		t.Errorf("policy = %v, want %v", w.policy, SyncNever)
+	}
+}
+
+func TestAppendSyncIntervalDoesNotSyncInLine(t *testing.T) {
+	f := &fakeFile{}
+	w := &WAL{f: f}
+
+	WithSyncInterval(time.Hour)(w) // Apply the option directly
+	if err := w.Append(record.Record{Type: record.TypePut, Key: []byte("a")}); err != nil {
+		t.Fatalf("Append() error: %v", err)
+	}
+
+	if want := []string{"write"}; !slices.Equal(f.calls, want) {
+		t.Errorf("calls = %v, want %v", f.calls, want)
+	}
+
+	if w.interval != time.Hour {
+		t.Errorf("interval = %v, want %v", w.interval, time.Hour)
 	}
 }
 
