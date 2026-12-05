@@ -3,7 +3,6 @@ package wal
 import (
 	"bytes"
 	"os"
-	"path"
 	"path/filepath"
 	"testing"
 
@@ -98,7 +97,7 @@ func TestAppendWritesEncodedRecords(t *testing.T) {
 }
 
 func TestOpenAndClose(t *testing.T) {
-	path := path.Join(t.TempDir(), "wal.log")
+	path := filepath.Join(t.TempDir(), "wal.log")
 
 	w, err := Open(path)
 	if err != nil {
