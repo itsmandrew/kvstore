@@ -79,7 +79,7 @@ The checksum is a fingerprint of the record's contents.
 
 When writing (Encode)
 1. Build the cord: lengths, type, key and value.
-2. Run all those bytes through the CRC math. You get a 4-byte numberr.
+2. Run all those bytes through the CRC math. You get a 4-byte number.
 3. Store that number at the front of the record.
 
 When reading (Decode)
