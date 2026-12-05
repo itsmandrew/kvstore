@@ -34,6 +34,11 @@ func Open(path string) (*WAL, error) {
 
 // Append writes r to the end of the log
 func (w *WAL) Append(r record.Record) error {
+
+	if len(r.Key)+len(r.Value) > record.MaxRecordSize {
+		return record.ErrTooLarge
+	}
+
 	data := record.Encode(r)
 
 	// Writing bytes to file

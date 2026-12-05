@@ -2,6 +2,7 @@ package wal
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -114,5 +115,29 @@ func TestOpenAndClose(t *testing.T) {
 
 	if err := w.Close(); err == nil {
 		t.Errorf("second Close() = nil, want error")
+	}
+}
+
+func TestAppendRejectsTooLarge(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wal.log")
+
+	w, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open() error: %v", err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+
+	r := record.Record{Type: record.TypePut, Value: make([]byte, record.MaxRecordSize+1)}
+	if err := w.Append(r); !errors.Is(err, record.ErrTooLarge) {
+		t.Errorf("Append() error = %v, want %v", err, record.ErrTooLarge)
+	}
+
+	// A rejected record must leave nothing in the log
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat() error: %v", err)
+	}
+	if info.Size() != 0 {
+		t.Errorf("file size = %d, want 0", info.Size())
 	}
 }
