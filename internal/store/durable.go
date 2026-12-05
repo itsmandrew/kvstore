@@ -19,8 +19,8 @@ type DurableStore struct {
 var _ Store = (*DurableStore)(nil)
 
 // OpenDurableStore opens the log at path and rebuilds the data from it.
-func OpenDurableStore(path string) (*DurableStore, error) {
-	w, err := wal.Open(path)
+func OpenDurableStore(path string, opts ...wal.Option) (*DurableStore, error) {
+	w, err := wal.Open(path, opts...)
 	if err != nil {
 		return nil, err
 	}

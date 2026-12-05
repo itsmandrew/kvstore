@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/itsmandrew/kvstore/internal/record"
@@ -62,6 +63,60 @@ func TestAppendThenReplayAfterReopen(t *testing.T) {
 			want[i].Key) || !bytes.Equal(got[i].Value, want[i].Value) {
 			t.Errorf("record %d = %+v, want %+v", i, got[i], want[i])
 		}
+	}
+}
+
+type fakeFile struct {
+	file  // supplies methods we don't override
+	calls []string
+}
+
+func (f *fakeFile) Write(p []byte) (int, error) {
+	f.calls = append(f.calls, "write")
+	return len(p), nil
+}
+
+func (f *fakeFile) Sync() error {
+	f.calls = append(f.calls, "sync")
+	return nil
+}
+
+func TestAppendSyncs(t *testing.T) {
+	f := &fakeFile{}
+	w := &WAL{f: f}
+
+	if err := w.Append(record.Record{Type: record.TypePut, Key: []byte("a")}); err != nil {
+		t.Fatalf("Append() error: %v", err)
+	}
+
+	if want := []string{"write", "sync"}; !slices.Equal(f.calls, want) {
+		t.Errorf("calls = %v, want %v", f.calls, want)
+	}
+}
+
+func TestAppendSyncNever(t *testing.T) {
+	f := &fakeFile{}
+	w := &WAL{f: f, policy: SyncNever}
+
+	if err := w.Append(record.Record{Type: record.TypePut, Key: []byte("a")}); err != nil {
+		t.Fatalf("Append() error: %v", err)
+	}
+
+	if want := []string{"write"}; !slices.Equal(f.calls, want) {
+		t.Errorf("calls = %v, want %v", f.calls, want)
+	}
+}
+
+func TestOpenWithSyncPolicy(t *testing.T) {
+	w, err := Open(filepath.Join(t.TempDir(), "wal.log"), WithSyncPolicy(SyncNever))
+
+	if err != nil {
+		t.Fatalf("Open() error: %v", err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+
+	if w.policy != SyncNever {
+		t.Errorf("policy = %v, want %v", w.policy, SyncNever)
 	}
 }
 

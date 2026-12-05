@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/itsmandrew/kvstore/internal/store"
+	"github.com/itsmandrew/kvstore/internal/wal"
 )
 
 // TestDurableStoreRandomOps applies the same random operations to a MemStore
@@ -25,7 +26,9 @@ func TestDurableStoreRandomOps(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "wal.log")
 
 	mem := store.NewMemStore()
-	durable, err := store.OpenDurableStore(path)
+	durable, err := store.OpenDurableStore(path,
+		wal.WithSyncPolicy(wal.SyncNever))
+
 	if err != nil {
 		t.Fatalf("OpenDurableStore() error: %v", err)
 	}
@@ -56,7 +59,7 @@ func TestDurableStoreRandomOps(t *testing.T) {
 			if err := durable.Close(); err != nil {
 				t.Fatalf("op %d: Close() error: %v", i, err)
 			}
-			durable, err = store.OpenDurableStore(path)
+			durable, err = store.OpenDurableStore(path, wal.WithSyncPolicy(wal.SyncNever))
 			if err != nil {
 				t.Fatalf("op %d: reopen error: %v", i, err)
 			}

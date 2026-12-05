@@ -7,11 +7,14 @@ import (
 
 	"github.com/itsmandrew/kvstore/internal/store"
 	"github.com/itsmandrew/kvstore/internal/store/storetest"
+	"github.com/itsmandrew/kvstore/internal/wal"
 )
 
 func TestDurableStore(t *testing.T) {
 	storetest.RunStoreSuite(t, func(t *testing.T) store.Store {
-		s, err := store.OpenDurableStore(filepath.Join(t.TempDir(), "wal.log"))
+		s, err := store.OpenDurableStore(filepath.Join(t.TempDir(), "wal.log"),
+			wal.WithSyncPolicy(wal.SyncNever))
+
 		if err != nil {
 			t.Fatalf("OpenDurableStore() error: %v", err)
 		}

@@ -8,13 +8,42 @@ import (
 	"github.com/itsmandrew/kvstore/internal/record"
 )
 
+// SyncPolicy says when appended records are forced to disk
+type SyncPolicy int
+
+const (
+	// SyncAlways syncs after every append. It is the default
+	SyncAlways SyncPolicy = iota
+
+	// SyncNever leaves flushing to the operating system
+	SyncNever
+)
+
+// Option changes how a WAL is opened
+type Option func(*WAL)
+
+// WithSyncPolicy sets when appends are forced to disk
+func WithSyncPolicy(p SyncPolicy) Option {
+	return func(w *WAL) {
+		w.policy = p
+	}
+}
+
+// file is what WAL needs from a file. *os.File satisfies it
+type file interface {
+	io.ReadWriteSeeker
+	io.Closer
+	Sync() error
+}
+
 // WAL is an append-only log of records
 type WAL struct {
-	f *os.File
+	f      file
+	policy SyncPolicy
 }
 
 // Open opens the log at path, creating if needed.
-func Open(path string) (*WAL, error) {
+func Open(path string, opts ...Option) (*WAL, error) {
 
 	// O_APPEND: writes always go to the end of the file
 	// O_CREATE: make the file if it's missing
@@ -27,9 +56,12 @@ func Open(path string) (*WAL, error) {
 		return nil, err
 	}
 
-	// creates a WAL struct, setting the field to f (open file)
-	// & returns a point to it (its address) instead of a copy
-	return &WAL{f: f}, nil
+	w := &WAL{f: f}
+	for _, opt := range opts {
+		opt(w)
+	}
+
+	return w, nil
 }
 
 // Append writes r to the end of the log
@@ -48,7 +80,11 @@ func (w *WAL) Append(r record.Record) error {
 		return err
 	}
 
-	return nil
+	if w.policy == SyncNever {
+		return nil
+	}
+	// Force the data to disk before reporting success
+	return w.f.Sync()
 }
 
 // Replay calls fn for each record, oldest first.
