@@ -3,6 +3,7 @@ package wal
 import (
 	"bytes"
 	"os"
+	"path"
 	"path/filepath"
 	"testing"
 
@@ -93,5 +94,26 @@ func TestAppendWritesEncodedRecords(t *testing.T) {
 
 	if !bytes.Equal(got, want) {
 		t.Errorf("file contents = %x, want %x", got, want)
+	}
+}
+
+func TestOpenAndClose(t *testing.T) {
+	path := path.Join(t.TempDir(), "wal.log")
+
+	w, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open() error: %v", err)
+	}
+
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("Open() did not create the file: %v", err)
+	}
+
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+
+	if err := w.Close(); err == nil {
+		t.Errorf("second Close() = nil, want error")
 	}
 }
