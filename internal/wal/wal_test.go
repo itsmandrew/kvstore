@@ -260,3 +260,14 @@ func TestAppendRejectsTooLarge(t *testing.T) {
 		t.Errorf("file size = %d, want 0", info.Size())
 	}
 }
+
+func TestOpenRejectsNonPositiveInterval(t *testing.T) {
+	for _, d := range []time.Duration{0, -time.Second} {
+		w, err := Open(filepath.Join(t.TempDir(), "wal.log"), WithSyncInterval(d))
+
+		if err == nil {
+			_ = w.Close()
+			t.Errorf("Open() with interval %v: error = nil, want error", d)
+		}
+	}
+}

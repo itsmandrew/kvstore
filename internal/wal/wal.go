@@ -75,6 +75,10 @@ func Open(path string, opts ...Option) (*WAL, error) {
 	}
 
 	if w.policy == syncInterval {
+		if w.interval <= 0 {
+			err := errors.New("wal: sync interval must be positive")
+			return nil, errors.Join(err, f.Close())
+		}
 		w.startSyncLoop()
 	}
 
