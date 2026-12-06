@@ -105,3 +105,33 @@ What this gives you:
 - Knowing where to stop: after a crash, the log's last record may be cut off. The error types tell you to keep everything before it and discard that last one.
 
 Real databases like SQLite, Postgres and LevelDB rely on the same idea. This step is the foundation that the rest of your project builds on: WAL, crash recovery and compaction.
+
+
+## Step 5: Durability and fsync
+
+What fsync does is guarantee the data is physically saved to the disk, not just held in OS memory.
+
+Before, Put returned success once the record was written to the log, but it might only have been in OS memory. Now it returns success only after the record is safely on disk.
+
+We have 3 policies, SyncNever, SyncAlways, and SyncInterval.
+Based off the benchmarks that we have we have the following results:
+
+- SyncAlways, 3,530,058 ns/op
+- SyncInterval (10 ms), 2,433 ns/op
+- SyncNever 1,383 ns/op
+
+What this shows:
+- SyncAlways waits for the disk on every append. The ~3.5 ms is the disk round trip, which is far slower than memory.
+
+- SyncInterval is almost as fast as SyncNever, because syncing happens in the background, once per 10 ms for all the writes in between.
+
+- SyncNever is just memory copying, with no waiting on the disk.
+
+
+The failure each policy allows (can lose after a power cut):
+- SyncAlways: nothing confirmed
+- SyncInterval: up to ~10ms of confirmed writes
+- SyncNever: whatever the OS hadn't flushed yet
+
+
+On macOS, fsync(2) only moves data to the drive, whose own cache may hold it or recorder it. F_FULLFSYNC asks the drive to flush too, which is slower. Go's File.SYnc on darwin uses F_FULLSYNC (falling back to fsync on file systems that don't support it), so SyncAlways is a full flsuh. That's the main reason it's 2500x slower than SyncNever.
