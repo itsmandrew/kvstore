@@ -27,7 +27,7 @@ func OpenDurableStore(path string, opts ...wal.Option) (*DurableStore, error) {
 
 	d := &DurableStore{w: w, data: make(map[string][]byte)}
 
-	err = d.w.Replay(func(r record.Record) error {
+	end, err := d.w.Replay(func(r record.Record) error {
 		switch r.Type {
 		case record.TypePut:
 			d.data[string(r.Key)] = r.Value
@@ -38,8 +38,13 @@ func OpenDurableStore(path string, opts ...wal.Option) (*DurableStore, error) {
 		}
 		return nil
 	})
+
 	if err != nil {
 		// Report both errors if closing fails too
+		return nil, errors.Join(err, w.Close())
+	}
+
+	if err := w.Truncate(end); err != nil {
 		return nil, errors.Join(err, w.Close())
 	}
 

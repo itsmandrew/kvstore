@@ -46,7 +46,7 @@ func TestAppendThenReplayAfterReopen(t *testing.T) {
 	}()
 
 	var got []record.Record
-	err = w.Replay(func(r record.Record) error {
+	_, err = w.Replay(func(r record.Record) error {
 		got = append(got, r)
 		return nil
 	})
@@ -333,5 +333,88 @@ func TestCloseReportsBackgroundSyncError(t *testing.T) {
 
 	if err := w.Close(); !errors.Is(err, errDisk) {
 		t.Errorf("Close() error = %v, want %v", err, errDisk)
+	}
+}
+
+func TestReplayStopsAtTornTail(t *testing.T) {
+	first := record.Record{Type: record.TypePut, Key: []byte("a"), Value: []byte("1")}
+	second := record.Record{Type: record.TypePut, Key: []byte("b"), Value: []byte("2")}
+
+	data := append(record.Encode(first), record.Encode(second)[:5]...)
+	path := filepath.Join(t.TempDir(), "wal.log")
+
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+
+	w, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open() error: %v", err)
+	}
+
+	t.Cleanup(func() { _ = w.Close() })
+
+	var got []record.Record
+
+	end, err := w.Replay(func(r record.Record) error {
+		got = append(got, r)
+		return nil
+	})
+
+	if err != nil {
+		t.Fatalf("Replay() error: %v", err)
+	}
+
+	if len(got) != 1 {
+		t.Errorf("replayed %d records, want 1", len(got))
+	}
+
+	if want := int64(len(record.Encode(first))); end != want {
+		t.Errorf("end = %d, want %d", end, want)
+	}
+
+}
+
+func TestTruncateCutsTheLog(t *testing.T) {
+	first := record.Record{Type: record.TypePut, Key: []byte("a"), Value: []byte("1")}
+	second := record.Record{Type: record.TypePut, Key: []byte("b"), Value: []byte("2")}
+	third := record.Record{Type: record.TypePut, Key: []byte("c"), Value: []byte("3")}
+	path := filepath.Join(t.TempDir(), "wal.log")
+
+	w, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open() error: %v", err)
+	}
+
+	// Append first, second: file: [first][second]
+	for _, r := range []record.Record{first, second} {
+		if err := w.Append(r); err != nil {
+			t.Fatalf("Append() error: %v", err)
+		}
+	}
+
+	// Truncating cuts a file shorter: file: [first]
+	if err := w.Truncate(int64(len(record.Encode(first)))); err != nil {
+		t.Fatalf("Truncate() error: %v", err)
+	}
+
+	// Appending third, file: [first][third]
+	if err := w.Append(third); err != nil {
+		t.Fatalf("Append() error: %v", err)
+	}
+
+	// Close, read the bytes
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile() error: %v", err)
+	}
+
+	want := append(record.Encode(first), record.Encode(third)...)
+	if !bytes.Equal(got, want) {
+		t.Errorf("file contents = %x, want %x", got, want)
 	}
 }

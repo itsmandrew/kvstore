@@ -135,3 +135,6 @@ The failure each policy allows (can lose after a power cut):
 
 
 On macOS, fsync(2) only moves data to the drive, whose own cache may hold it or recorder it. F_FULLFSYNC asks the drive to flush too, which is slower. Go's File.SYnc on darwin uses F_FULLSYNC (falling back to fsync on file systems that don't support it), so SyncAlways is a full flsuh. That's the main reason it's 2500x slower than SyncNever.
+
+
+## Step 6: Crash Recovery

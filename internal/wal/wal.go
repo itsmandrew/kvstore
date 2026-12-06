@@ -26,6 +26,18 @@ const (
 // Option changes how a WAL is opened
 type Option func(*WAL)
 
+// countingReader counts the bytes read through it
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
 // WithSyncPolicy sets when appends are forced to disk
 func WithSyncPolicy(p SyncPolicy) Option {
 	return func(w *WAL) {
@@ -45,6 +57,7 @@ type file interface {
 	io.ReadWriteSeeker
 	io.Closer
 	Sync() error
+	Truncate(size int64) error
 }
 
 // WAL is an append-only log of records
@@ -118,30 +131,34 @@ func (w *WAL) Append(r record.Record) error {
 
 // Replay calls fn for each record, oldest first.
 // Decides what to with each record, the main use is rebuilding your store after a restart
-func (w *WAL) Replay(fn func(record.Record) error) error {
+func (w *WAL) Replay(fn func(record.Record) error) (int64, error) {
 
 	// Move to byte 0 of the file; ignore new position, check for failure
 	if _, err := w.f.Seek(0, io.SeekStart); err != nil {
-		return err
+		return 0, err
 	}
+
+	cr := &countingReader{r: w.f}
+	var end int64 // Where the last complete record ended
 
 	// Loop until a return
 	for {
 
 		// Read the next record, Decode does it one by one
-		r, err := record.Decode(w.f)
-		if errors.Is(err, io.EOF) {
-			return nil
+		r, err := record.Decode(cr)
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return end, nil
 		}
 
 		if err != nil {
-			return err // Torn or corrupt
+			return end, err // Torn or corrupt
 		}
 
 		// Give the record to the caller's function
 		if err := fn(r); err != nil {
-			return err
+			return end, err
 		}
+		end = cr.n
 	}
 }
 
@@ -157,6 +174,10 @@ func (w *WAL) Close() error {
 
 	}
 	return w.f.Close()
+}
+
+func (w *WAL) Truncate(size int64) error {
+	return w.f.Truncate(size)
 }
 
 func (w *WAL) startSyncLoop() {
