@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/itsmandrew/kvstore/internal/record"
@@ -49,6 +50,8 @@ type file interface {
 // WAL is an append-only log of records
 type WAL struct {
 	f        file
+	mu       sync.Mutex // guards syncErr
+	syncErr  error      // first background sync failure, never cleared
 	policy   SyncPolicy
 	interval time.Duration
 	stop     chan struct{}
@@ -87,6 +90,10 @@ func Open(path string, opts ...Option) (*WAL, error) {
 
 // Append writes r to the end of the log
 func (w *WAL) Append(r record.Record) error {
+
+	if err := w.backgroundErr(); err != nil {
+		return err
+	}
 
 	if len(r.Key)+len(r.Value) > record.MaxRecordSize {
 		return record.ErrTooLarge
@@ -145,9 +152,8 @@ func (w *WAL) Close() error {
 		<-w.done
 		w.stop = nil
 
-		if err := w.f.Sync(); err != nil {
-			return errors.Join(err, w.f.Close())
-		}
+		err := w.f.Sync()
+		return errors.Join(w.backgroundErr(), err, w.f.Close())
 
 	}
 	return w.f.Close()
@@ -166,10 +172,23 @@ func (w *WAL) startSyncLoop() {
 		for {
 			select {
 			case <-ticker.C:
-				_ = w.f.Sync()
+				if err := w.f.Sync(); err != nil {
+					w.mu.Lock()
+					if w.syncErr == nil {
+						w.syncErr = err
+					}
+					w.mu.Unlock()
+				}
 			case <-w.stop:
 				return
 			}
 		}
 	}()
+}
+
+// backgroundErr returns the error saved by the sync loop, if any
+func (w *WAL) backgroundErr() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.syncErr
 }

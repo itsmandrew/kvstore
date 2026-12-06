@@ -67,6 +67,22 @@ func TestAppendThenReplayAfterReopen(t *testing.T) {
 	}
 }
 
+var errDisk = errors.New("disk failed")
+
+type failingFile struct{ file }
+
+func (failingFile) Write(p []byte) (int, error) { return len(p), nil }
+
+func (failingFile) Sync() error { return errDisk }
+
+func (failingFile) Close() error { return nil }
+
+type flakyFile struct {
+	file
+	calls  int
+	failed chan struct{}
+}
+
 type fakeFile struct {
 	file  // supplies methods we don't override
 	calls []string
@@ -76,6 +92,17 @@ type signalFile struct {
 	file
 	synced chan struct{}
 }
+
+func (f *flakyFile) Sync() error {
+	f.calls++
+	if f.calls == 1 {
+		close(f.failed)
+		return errDisk
+	}
+	return nil
+}
+
+func (f *flakyFile) Close() error { return nil }
 
 func (f *signalFile) Sync() error {
 	select {
@@ -269,5 +296,42 @@ func TestOpenRejectsNonPositiveInterval(t *testing.T) {
 			_ = w.Close()
 			t.Errorf("Open() with interval %v: error = nil, want error", d)
 		}
+	}
+}
+
+func TestAppendReportsBackgroundSyncError(t *testing.T) {
+	w := &WAL{f: failingFile{}}
+	WithSyncInterval(time.Millisecond)(w)
+	w.startSyncLoop()
+
+	t.Cleanup(func() { _ = w.Close() })
+
+	r := record.Record{Type: record.TypePut, Key: []byte("a")}
+	deadline := time.Now().Add(5 * time.Second)
+
+	for time.Now().Before(deadline) {
+		if err := w.Append(r); errors.Is(err, errDisk) {
+			return
+		}
+		time.Sleep(time.Millisecond) // give the sync loop a chance to run
+	}
+	t.Fatal("Append() never reported the background sync error")
+}
+
+func TestCloseReportsBackgroundSyncError(t *testing.T) {
+	f := &flakyFile{failed: make(chan struct{})}
+	w := &WAL{f: f}
+
+	WithSyncInterval(time.Millisecond)(w)
+	w.startSyncLoop()
+
+	select {
+	case <-f.failed: // Wait for background failure
+	case <-time.After(5 * time.Second):
+		t.Fatal("no background sync")
+	}
+
+	if err := w.Close(); !errors.Is(err, errDisk) {
+		t.Errorf("Close() error = %v, want %v", err, errDisk)
 	}
 }
