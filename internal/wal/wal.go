@@ -116,8 +116,11 @@ func (w *WAL) Append(r record.Record) error {
 
 	// Writing bytes to file
 	_, err := w.f.Write(data)
-
 	if err != nil {
+		// Part of the record may be on disk, refuse all later appends
+		w.mu.Lock()
+		w.syncErr = err
+		w.mu.Unlock()
 		return err
 	}
 
