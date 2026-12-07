@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"io"
 	"testing"
 )
@@ -94,6 +95,9 @@ func TestDecodeTooLarge(t *testing.T) {
 	data := Encode(Record{Type: TypePut, Key: []byte("name"), Value: []byte("andrew")})
 
 	binary.LittleEndian.PutUint32(data[8:], MaxRecordSize+1)
+
+	// Keep the header checkSum valid, so the size limit is what rejects it
+	binary.LittleEndian.PutUint32(data[13:], crc32.Checksum(data[4:13], crcTable))
 
 	_, err := Decode(bytes.NewReader(data))
 	if !errors.Is(err, ErrTooLarge) {

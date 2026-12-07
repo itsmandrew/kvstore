@@ -1,6 +1,9 @@
 package store_test
 
 import (
+	"bytes"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -130,5 +133,43 @@ func TestAppendAfterRecoverySurvivesReopen(t *testing.T) {
 			_ = want.Put([]byte("key-3"), []byte("new"))
 			assertSameState(t, want, got, 4)
 		})
+	}
+}
+
+func TestOpenFailsOnDamagedLengthMidLog(t *testing.T) {
+
+	// Building a log with three good records: [key0][key1][key2]
+	first := record.Encode(record.Record{Type: record.TypePut, Key: []byte("key-0"), Value: []byte("a")})
+
+	var log []byte
+	log = append(log, first...)
+	log = append(log, record.Encode(record.Record{Type: record.TypePut, Key: []byte("key-1"), Value: []byte("b")})...)
+	log = append(log, record.Encode(record.Record{Type: record.TypePut, Key: []byte("key-2"), Value: []byte("c")})...)
+
+	// Damage the Second record's value length (bytes 8-11 of its header)
+	// We damage record 2 by changing its value length to 1000
+	binary.LittleEndian.PutUint32(log[len(first)+8:], 1000)
+
+	path := filepath.Join(t.TempDir(), "wal.log")
+	if err := os.WriteFile(path, log, 0o644); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+
+	s, err := store.OpenDurableStore(path)
+	if err == nil {
+		_ = s.Close()
+	}
+
+	if !errors.Is(err, record.ErrCorrupt) {
+		t.Errorf("OpenDurableStore() error = %v, want %v", err, record.ErrCorrupt)
+	}
+
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile() error: %v", err)
+	}
+
+	if !bytes.Equal(got, log) {
+		t.Errorf("file changed: %d bytes, want %d untouched", len(got), len(log))
 	}
 }

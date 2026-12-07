@@ -7,7 +7,7 @@ import (
 	"io"
 )
 
-const headerSize = 13 // Crc 4 + keyLen 4 + valLen 4 + type 1
+const headerSize = 17 // CRC 4 + keylen 4 + vallen 4 + type 1 + headerCRC 4
 
 var crcTable = crc32.MakeTable(crc32.Castagnoli)
 
@@ -29,21 +29,32 @@ func Encode(r Record) []byte {
 	// Copies the value in right after the key
 	copy(buf[headerSize+len(r.Key):], r.Value)
 
-	// Stores the checksum in the first 4 bytes, comes last.
-	// Computes the checksum over everything after the CRC field
-	binary.LittleEndian.PutUint32(buf[0:], crc32.Checksum(buf[4:], crcTable))
+	// Checksum of the lengths and type, stored in the header
+	headerSum := crc32.Checksum(buf[4:13], crcTable)
+	binary.LittleEndian.PutUint32(buf[13:], headerSum)
+
+	// Full checksum: continue over the key and value
+	binary.LittleEndian.PutUint32(buf[0:], crc32.Update(headerSum, crcTable, buf[headerSize:]))
+
 	return buf
 }
 
 // Decode reads one record from rd.
 func Decode(rd io.Reader) (Record, error) {
 
-	// 13-byte buffer to read into
+	// 17-byte buffer to read into
 	header := make([]byte, headerSize)
 
 	// Fills in header from the reader. ReadFull keeps calling until buffer is full
 	if _, err := io.ReadFull(rd, header); err != nil {
 		return Record{}, err
+	}
+
+	// Check the lengths and type before trusting them
+	headerSum := crc32.Checksum(header[4:13], crcTable)
+
+	if headerSum != binary.LittleEndian.Uint32(header[13:]) {
+		return Record{}, ErrCorrupt
 	}
 
 	// Reads 4 bytes as a little-endian number
@@ -60,17 +71,13 @@ func Decode(rd io.Reader) (Record, error) {
 	if _, err := io.ReadFull(rd, body); err != nil {
 		// After a good header, a clean EOF isn't clean; record is cut off
 		if errors.Is(err, io.EOF) {
-			err = io.ErrUnexpectedEOF // header was fine, eof here is a torn
+			err = io.ErrUnexpectedEOF // header was fine, eof here is a torn record
 		}
 		return Record{}, err
 	}
 
-	// Checksum of the header AFTER the CRC field: lengths and type
-	sum := crc32.Checksum(header[4:], crcTable)
-
-	// Continues the same checksum over the key and value, the result equals one checksum
-	// over both slices together, which is how Encode computed it
-	sum = crc32.Update(sum, crcTable, body)
+	// Continue the header checksum over the key and value, as Encode did
+	sum := crc32.Update(headerSum, crcTable, body)
 
 	if sum != binary.LittleEndian.Uint32(header[0:]) {
 		return Record{}, ErrCorrupt
