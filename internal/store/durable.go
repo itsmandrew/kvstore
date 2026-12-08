@@ -23,6 +23,11 @@ var _ Store = (*DurableStore)(nil)
 
 // OpenDurableStore opens the log at path and rebuilds the data from it.
 func OpenDurableStore(path string, opts ...wal.Option) (*DurableStore, error) {
+
+	if err := os.Remove(path + ".tmp"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
 	w, err := wal.Open(path, opts...)
 	if err != nil {
 		return nil, err
@@ -124,6 +129,7 @@ func (d *DurableStore) Compact() error {
 	old := d.w
 	d.w = w
 	return old.Close()
+
 }
 
 // writeTemp writes one put per live key to a new file at path

@@ -56,3 +56,35 @@ func TestCompactShrinksLog(t *testing.T) {
 		t.Errorf("Get() = %q, %v; want value-999", got, err)
 	}
 }
+
+func TestOpenRemovesLeftoverTemp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wal.log")
+	tmp := path + ".tmp"
+
+	s, err := store.OpenDurableStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(s.Put([]byte("key"), []byte("value")), s.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fake crash halfway through compaction
+	if err := os.WriteFile(tmp, []byte("half-written junk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err = store.OpenDurableStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = s.Close() })
+
+	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
+		t.Error("leftover temp file was not removed")
+	}
+	if got, err := s.Get([]byte("key")); err != nil || string(got) != "value" {
+		t.Errorf("Get() = %q, %v; want value", got, err)
+	}
+}
