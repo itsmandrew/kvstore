@@ -116,5 +116,4 @@ go test -run='^$' -fuzz=FuzzDecode -fuzztime=30s ./internal/record
 - The log grows forever (no compaction yet).
 - Nothing stops two processes opening the same log (no file lock).
 - The directory is not synced after the log file is created.
-- With the default policy, a failed `fsync` is returned but does not block later writes.
 - Junk or zeros left at the end of the log by a crash are treated as corruption, so the store will not open.

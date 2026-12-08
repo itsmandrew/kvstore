@@ -64,7 +64,7 @@ type file interface {
 type WAL struct {
 	f        file
 	mu       sync.Mutex // guards syncErr
-	syncErr  error      // first background sync failure, never cleared
+	syncErr  error      // first write or sync failure, never cleared
 	policy   SyncPolicy
 	interval time.Duration
 	stop     chan struct{}
@@ -128,8 +128,14 @@ func (w *WAL) Append(r record.Record) error {
 		return nil
 	}
 
-	// Force the data to disk before reporting success
-	return w.f.Sync()
+	if err := w.f.Sync(); err != nil {
+		w.mu.Lock()
+		w.syncErr = err
+		w.mu.Unlock()
+		return err
+	}
+
+	return nil
 }
 
 // Replay calls fn for each record, oldest first.

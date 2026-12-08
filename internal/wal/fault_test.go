@@ -3,6 +3,7 @@ package wal
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/itsmandrew/kvstore/internal/record"
@@ -68,4 +69,26 @@ func TestAppendRefusedAfterFailedWrite(t *testing.T) {
 	if err != nil || count != 1 {
 		t.Errorf("Replay() = %d records, error %v; want 1, nil", count, err)
 	}
+}
+
+func TestAppendRefusedAfterFailedSync(t *testing.T) {
+	inner := &fakeFile{} // Records writes
+
+	// Flake file fails only the first sync
+	w := &WAL{f: &flakyFile{file: inner, failed: make(chan struct{})}}
+
+	r := record.Record{Type: record.TypePut, Key: []byte("a"), Value: []byte("1")}
+
+	if err := w.Append(r); !errors.Is(err, errDisk) {
+		t.Fatalf("first Append() error = %v, want %v", err, errDisk)
+	}
+
+	if err := w.Append(r); !errors.Is(err, errDisk) {
+		t.Errorf("Append() after a failed sync = %v, want %v", err, errDisk)
+	}
+
+	if want := []string{"write"}; !slices.Equal(inner.calls, want) {
+		t.Errorf("calls = %v, want %v (nothing written after the failure)", inner.calls, want)
+	}
+
 }
