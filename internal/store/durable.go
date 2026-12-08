@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/itsmandrew/kvstore/internal/record"
@@ -20,6 +21,14 @@ type DurableStore struct {
 }
 
 var _ Store = (*DurableStore)(nil)
+
+var syncDir = func(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
 
 // OpenDurableStore opens the log at path and rebuilds the data from it.
 func OpenDurableStore(path string, opts ...wal.Option) (*DurableStore, error) {
@@ -128,7 +137,8 @@ func (d *DurableStore) Compact() error {
 
 	old := d.w
 	d.w = w
-	return old.Close()
+
+	return errors.Join(old.Close(), syncDir(filepath.Dir(d.path)))
 
 }
 
