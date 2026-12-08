@@ -185,6 +185,10 @@ func (w *WAL) Close() error {
 	return w.f.Close()
 }
 
+func (w *WAL) Sync() error {
+	return w.f.Sync()
+}
+
 func (w *WAL) Truncate(size int64) error {
 	return w.f.Truncate(size)
 }

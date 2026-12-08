@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 
 	"github.com/itsmandrew/kvstore/internal/record"
@@ -14,6 +15,8 @@ type DurableStore struct {
 	w    *wal.WAL
 	mu   sync.RWMutex
 	data map[string][]byte
+	path string
+	opts []wal.Option
 }
 
 var _ Store = (*DurableStore)(nil)
@@ -25,7 +28,7 @@ func OpenDurableStore(path string, opts ...wal.Option) (*DurableStore, error) {
 		return nil, err
 	}
 
-	d := &DurableStore{w: w, data: make(map[string][]byte)}
+	d := &DurableStore{w: w, data: make(map[string][]byte), path: path, opts: opts}
 
 	end, err := d.w.Replay(func(r record.Record) error {
 		switch r.Type {
@@ -98,4 +101,45 @@ func (d *DurableStore) Close() error {
 	defer d.mu.Unlock()
 
 	return d.w.Close()
+}
+
+func (d *DurableStore) Compact() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	tmp := d.path + ".tmp"
+	if err := d.writeTemp(tmp); err != nil {
+		return err
+	}
+
+	if err := os.Rename(tmp, d.path); err != nil {
+		return err
+	}
+
+	w, err := wal.Open(d.path, d.opts...)
+	if err != nil {
+		return err
+	}
+
+	old := d.w
+	d.w = w
+	return old.Close()
+}
+
+// writeTemp writes one put per live key to a new file at path
+func (d *DurableStore) writeTemp(path string) error {
+	_ = os.Remove(path)
+	w, err := wal.Open(path, wal.WithSyncPolicy(wal.SyncNever))
+
+	if err != nil {
+		return err
+	}
+
+	for k, v := range d.data {
+		r := record.Record{Type: record.TypePut, Key: []byte(k), Value: v}
+		if err := w.Append(r); err != nil {
+			return errors.Join(err, w.Close())
+		}
+	}
+	return errors.Join(w.Sync(), w.Close())
 }
