@@ -30,6 +30,8 @@ var syncDir = func(dir string) error {
 	return errors.Join(f.Sync(), f.Close())
 }
 
+var openLog = wal.Open
+
 // OpenDurableStore opens the log at path and rebuilds the data from it.
 func OpenDurableStore(path string, opts ...wal.Option) (*DurableStore, error) {
 
@@ -130,9 +132,9 @@ func (d *DurableStore) Compact() error {
 		return err
 	}
 
-	w, err := wal.Open(d.path, d.opts...)
+	w, err := openLog(d.path, d.opts...)
 	if err != nil {
-		return err
+		return errors.Join(err, d.w.Close())
 	}
 
 	old := d.w
