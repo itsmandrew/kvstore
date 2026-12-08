@@ -138,3 +138,26 @@ On macOS, fsync(2) only moves data to the drive, whose own cache may hold it or 
 
 
 ## Step 6: Crash Recovery
+
+A crash can stop a write halfway, so the log can end with part of a record. This is a torn write. On open, the store has to deal with it.
+
+Torn vs corrupt:
+- Torn tail: the file ends partway through a record. Cut it off with Truncate and carry on.
+- Corrupt: the bytes are there but a checksum does not match. Refuse to open and leave the file alone. Skipping could bring back deleted keys or serve old values.
+
+Header checksum:
+The new record layout is [crc][keyLen][valLen][type][headerCRC][key][value].
+
+What surprised me: a damaged length in the middle of the log looked exactly like a torn tail, so Open deleted the good records after it without any error. The header checksum catches a bad length before it is trusted.
+
+Truncating matters: if the torn bytes stay in the file, the next append lands behind them, and the torn tail turns into mid-log corruption.
+
+Failed writes and syncs:
+After a write or fsync fails, the WAL refuses all later appends. We no longer know what is on disk. Reopen the store to write again.
+
+SIGKILL test:
+A child process writes in a loop and the parent kills it at a random time. Every acknowledged key must still be there. It passed 200 times.
+
+This tests a process crash, NOT a power cut. The OS keeps written data when a process dies, so this test would pass even with SyncNever.
+
+Still open: if a crash leaves zeros or junk at the end of the log, it counts as corruption and the store will not open.
