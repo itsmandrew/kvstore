@@ -161,3 +161,56 @@ A child process writes in a loop and the parent kills it at a random time. Every
 This tests a process crash, NOT a power cut. The OS keeps written data when a process dies, so this test would pass even with SyncNever.
 
 Still open: if a crash leaves zeros or junk at the end of the log, it counts as corruption and the store will not open.
+
+
+## Step 7:
+
+1. What compaction does
+It rewrites the log with one record per live key, so the file shrinks and the data
+stays the same.
+
+2. How it's done safely (rename trick)
+- Write the new log to wal.log.tmp -> sync it -> rename over wal.log -> sync the folder
+- Rename is atomic, so a crash leaves either the old log or the new one.
+- A leftover .tmp is deleted when the store opens.
+
+3. The crash points I tested
+- Half-written temp, complete temp before rename, and after rename. All of them recover
+the same data
+
+4. Failed reopen after the rename
+- The store would be writing to a replaced file, so it refuses writes instead.
+
+5. Automatic compaction
+- We track logBytes and liveBytes in our DurableStore. It compacts when the log is big enough and the garbage share is over the ratio. It's off by default.
+
+6. Blocking (the measurement test)
+- Numbers: "Compact took __ ms; the slowest Get waited __ ms"
+- Why: Compact holds the write lock the whole time.
+
+7. Why deletes can be dropped here
+- With one log file, compaction replaces the whole log, so no older put come back.
+- With several files or levels, an older file may still hold the put, so a delete record
+must stay until it's safe
+
+Why sync the directory after the rename
+- Rename is atomic, so a crash can leave a half-swapped log. But it only changes the name in memory. A power cut before the OS saves it can brigng back the old name, so wal.log would point at the old log again and writes made after compaction would be lost.
+
+- Same rule applies to files. A Write isn't durable until fsync on the file, and a Rename isn't durable until fsync on the folder that holds it. So Compact syncs the temp file's contents first, then renames it, then syncs the folder (syncDir)
+
+EXAMPLE:
+Put name=andrew, Put city=paris, Put name=andy, Delete city, Put lang=go
+5 records
+map: name=andy, lang=go
+
+Compact:
+1. Write map to wal.log.tmp: [name=andy][lang=go]
+2. Sync the temp file
+3. Rename tmp over wal.log (atomic)
+4. Reopen wal.log
+5. Sync the folder
+
+wal.log: [name=andy][lang=go]
+records
+map: name=andy, lang=go
+same, data
