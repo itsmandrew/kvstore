@@ -144,6 +144,16 @@ func (d *DurableStore) Compact() error {
 
 }
 
+// SetAutoCompaction compacts the log automatically once it is at least minBytes
+// and more than ration (e.g 0.5) of it is garbage. A ratio of 0 turns it off.
+func (d *DurableStore) SetAutoCompaction(minBytes int64, ratio float64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	d.compactMinBytes = minBytes
+	d.compactRatio = ratio
+}
+
 func (d *DurableStore) compactLocked() error {
 	tmp := d.path + ".tmp"
 	if err := d.writeTemp(tmp); err != nil {

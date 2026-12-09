@@ -19,8 +19,7 @@ func TestAutoCompactionKeepsLogSmall(t *testing.T) {
 
 	t.Cleanup(func() { _ = s.Close() })
 
-	s.compactMinBytes = 1000 // Don't bother below this size
-	s.compactRatio = 0.5     // Compact when over half the log is garbage
+	s.SetAutoCompaction(1000, 0.5)
 
 	for i := range 1000 { // Same key every time, all of is garbage
 		if err := s.Put([]byte("key"), fmt.Appendf(nil, "v%04d", i)); err != nil {
