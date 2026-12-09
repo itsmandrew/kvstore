@@ -61,12 +61,34 @@ Choose when writes are forced to disk:
 
 \* `BenchmarkAppend` on an Apple M4 Pro. On macOS, Go's `File.Sync` uses `F_FULLFSYNC`, which also flushes the drive's cache.
 
+## Compaction
+
+Overwrites and deletes leave old records in the log. Compaction rewrites the log with one record per live key.
+
+```go
+// Compact once, now
+if err := s.Compact(); err != nil {
+	log.Fatal(err)
+}
+
+// Or compact automatically once the log is at least 4 MiB and over half of it is garbage
+s.SetAutoCompaction(4<<20, 0.5)
+```
+
+Automatic compaction is off by default.
+
+It writes the new log to `wal.log.tmp`, syncs it, then renames it over the real log, so a crash leaves either the old log or the new one, never a mix. The folder is synced after the rename. A leftover `.tmp` file from a crash is deleted when the store opens.
+
+If the new log cannot be opened after the swap, the store refuses further writes rather than lose them.
+
 ## Crash recovery
 
 When the store opens, it replays the log:
 
 - **Torn tail** (the file ends partway through a record): the partial record is cut off and the store opens.
 - **Corruption** (a checksum does not match): the store refuses to open and leaves the file untouched.
+
+After a failed write or `fsync`, the store refuses all later writes. Reopen it to continue.
 
 ## On-disk record format
 
@@ -89,7 +111,7 @@ The header has its own checksum so that a damaged length is caught before it is 
 cmd/kv/            command-line tool (placeholder)
 internal/record/   record encoding and checksums
 internal/wal/      append-only log, replay, sync policies
-internal/store/    in-memory and durable stores
+internal/store/    in-memory and durable stores, compaction
 internal/memtable/ planned (part 2)
 internal/sstable/  planned (part 2)
 internal/lsm/      planned (part 2)
@@ -113,7 +135,6 @@ go test -run='^$' -fuzz=FuzzDecode -fuzztime=30s ./internal/record
 ## Known limitations
 
 - All keys and values are held in memory.
-- The log grows forever (no compaction yet).
 - Nothing stops two processes opening the same log (no file lock).
 - The directory is not synced after the log file is created.
 - Junk or zeros left at the end of the log by a crash are treated as corruption, so the store will not open.
