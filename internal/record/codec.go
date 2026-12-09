@@ -90,3 +90,8 @@ func Decode(rd io.Reader) (Record, error) {
 		Value: body[keyLen:],
 	}, nil
 }
+
+// EncodedSize returns how many bytes a record with these lengths take on disk
+func EncodedSize(keyLen, valLen int) int {
+	return headerSize + keyLen + valLen
+}

@@ -18,6 +18,12 @@ type DurableStore struct {
 	data map[string][]byte
 	path string
 	opts []wal.Option
+
+	logBytes  int64 // Size of the log file
+	liveBytes int64 // Size the log would be holding only the current
+
+	compactMinBytes int64   // Don't compact a log smaller than this
+	compactRatio    float64 // Compact when more than this share is garbage; 0 = off
 }
 
 var _ Store = (*DurableStore)(nil)
@@ -49,8 +55,11 @@ func OpenDurableStore(path string, opts ...wal.Option) (*DurableStore, error) {
 	end, err := d.w.Replay(func(r record.Record) error {
 		switch r.Type {
 		case record.TypePut:
-			d.data[string(r.Key)] = r.Value
+			k := string(r.Key)
+			d.liveBytes += int64(record.EncodedSize(len(k), len(r.Value))) - d.liveSize(k)
+			d.data[k] = r.Value
 		case record.TypeDelete:
+			d.liveBytes -= d.liveSize(string(r.Key))
 			delete(d.data, string(r.Key))
 		default:
 			return fmt.Errorf("unknown record type %d", r.Type)
@@ -67,6 +76,8 @@ func OpenDurableStore(path string, opts ...wal.Option) (*DurableStore, error) {
 		return nil, errors.Join(err, w.Close())
 	}
 
+	d.logBytes = end
+
 	return d, nil
 }
 
@@ -80,9 +91,13 @@ func (d *DurableStore) Put(key, value []byte) error {
 		return err
 	}
 
+	size := int64(record.EncodedSize(len(key), len(value)))
+	d.logBytes += size
+	d.liveBytes += size - d.liveSize(string(key))
+
 	d.data[string(key)] = bytes.Clone(value)
 
-	return nil
+	return d.maybeCompact()
 }
 
 func (d *DurableStore) Get(key []byte) ([]byte, error) {
@@ -107,8 +122,11 @@ func (d *DurableStore) Delete(key []byte) error {
 		return err
 	}
 
+	d.logBytes += int64(record.EncodedSize(len(key), 0))
+	d.liveBytes -= d.liveSize(string(key))
+
 	delete(d.data, string(key))
-	return nil
+	return d.maybeCompact()
 }
 
 // Close closes the underlying log.
@@ -122,7 +140,11 @@ func (d *DurableStore) Close() error {
 func (d *DurableStore) Compact() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.compactLocked()
 
+}
+
+func (d *DurableStore) compactLocked() error {
 	tmp := d.path + ".tmp"
 	if err := d.writeTemp(tmp); err != nil {
 		return err
@@ -140,8 +162,21 @@ func (d *DurableStore) Compact() error {
 	old := d.w
 	d.w = w
 
+	d.logBytes = d.liveBytes
 	return errors.Join(old.Close(), syncDir(filepath.Dir(d.path)))
+}
 
+func (d *DurableStore) maybeCompact() error {
+	if d.compactRatio <= 0 || d.logBytes < d.compactMinBytes {
+		return nil
+	}
+
+	garbage := float64(d.logBytes-d.liveBytes) / float64(d.logBytes)
+	if garbage <= d.compactRatio {
+		return nil
+	}
+
+	return d.compactLocked()
 }
 
 // writeTemp writes one put per live key to a new file at path
@@ -160,4 +195,13 @@ func (d *DurableStore) writeTemp(path string) error {
 		}
 	}
 	return errors.Join(w.Sync(), w.Close())
+}
+
+func (d *DurableStore) liveSize(key string) int64 {
+	v, ok := d.data[key]
+	if !ok {
+		return 0
+	}
+
+	return int64(record.EncodedSize(len(key), len(v)))
 }
