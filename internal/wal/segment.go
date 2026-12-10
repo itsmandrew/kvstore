@@ -59,8 +59,7 @@ func OpenDir(dir string, opts ...SegmentOption) (*SegmentedWAL, error) {
 	// An existing segment already has bytes in it
 	info, err := f.Stat()
 	if err != nil {
-		f.Close()
-		return nil, err
+		return nil, errors.Join(err, f.Close())
 	}
 
 	s.f = f
@@ -121,7 +120,7 @@ func replayFile(path string, fn func(record.Record) error) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // read-only, close error is not actionable
 
 	for {
 		r, err := record.Decode(f)

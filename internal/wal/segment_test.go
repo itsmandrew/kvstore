@@ -16,7 +16,11 @@ func TestRotationHappensAtTheLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenDir() error: %v", err)
 	}
-	defer w.Close()
+	t.Cleanup(func() {
+		if err := w.Close(); err != nil {
+			t.Errorf("Close() error: %v", err)
+		}
+	})
 
 	r := record.Record{Type: record.TypePut, Key: []byte("key"), Value: []byte("value")}
 	size := int64(record.EncodedSize(len(r.Key), len(r.Value))) // 25
@@ -79,7 +83,11 @@ func TestReplayReadsAllSegmentsInOrder(t *testing.T) {
 		t.Fatalf("reopen error: %v", err)
 	}
 
-	defer w.Close()
+	t.Cleanup(func() {
+		if err := w.Close(); err != nil {
+			t.Errorf("Close() error: %v", err)
+		}
+	})
 
 	extra := record.Record{Type: record.TypePut, Key: []byte("k10"), Value: []byte("v10")}
 
