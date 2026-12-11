@@ -218,3 +218,47 @@ func TestSegmentedSyncIntervalSyncsUntilClose(t *testing.T) {
 	case <-time.After(20 * time.Millisecond):
 	}
 }
+
+func TestOpenDirStartsSyncLoopForInterval(t *testing.T) {
+	s, err := OpenDir(t.TempDir(), WithSegmentSyncInterval(time.Millisecond))
+	if err != nil {
+		t.Fatalf("OpenDir() error: %v", err)
+	}
+	if s.stop == nil {
+		t.Errorf("sync loop was not started")
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+}
+
+func TestOpenDirRejectsNonPositiveInterval(t *testing.T) {
+	for _, d := range []time.Duration{0, -time.Millisecond} {
+		s, err := OpenDir(t.TempDir(), WithSegmentSyncInterval(d))
+		if err == nil {
+			s.Close()
+			t.Errorf("OpenDir() with interval %v: want error, got nil", d)
+		}
+	}
+}
+
+func TestSyncLoopAndRotationDoNotRace(t *testing.T) {
+	s, err := OpenDir(t.TempDir(), WithMaxSegmentSize(100), WithSegmentSyncInterval(time.Microsecond))
+
+	if err != nil {
+		t.Fatalf("OpenDir() error: %v", err)
+	}
+
+	r := record.Record{Type: record.TypePut, Key: []byte("key"), Value: []byte("value")}
+
+	for i := 0; i < 100; i++ { // 25 rotations
+		if err := s.Append(r); err != nil {
+			t.Fatalf("Append() error: %v", err)
+		}
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+}

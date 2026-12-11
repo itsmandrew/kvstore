@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/itsmandrew/kvstore/internal/record"
@@ -23,6 +24,7 @@ type SegmentedWAL struct {
 	interval time.Duration
 	done     chan struct{}
 	stop     chan struct{}
+	mu       sync.Mutex // guards f
 }
 
 // SegmentOption changes how a SegmentedWAL is opened
@@ -66,6 +68,10 @@ func OpenDir(dir string, opts ...SegmentOption) (*SegmentedWAL, error) {
 		opt(s)
 	}
 
+	if s.policy == syncInterval && s.interval <= 0 {
+		return nil, errors.New("wal: sync interval must be positive")
+	}
+
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -98,11 +104,18 @@ func OpenDir(dir string, opts ...SegmentOption) (*SegmentedWAL, error) {
 	s.f = f
 	s.size = info.Size()
 
+	if s.policy == syncInterval {
+		s.startSyncLoop()
+	}
+
 	return s, nil
 }
 
 // Append adds a record to the active segment.
 func (s *SegmentedWAL) Append(r record.Record) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if len(r.Key)+len(r.Value) > record.MaxRecordSize {
 		return record.ErrTooLarge
 	}
@@ -150,6 +163,8 @@ func (s *SegmentedWAL) Close() error {
 		close(s.stop)
 		<-s.done
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.f.Close()
 }
 
@@ -231,7 +246,9 @@ func (s *SegmentedWAL) startSyncLoop() {
 		for {
 			select {
 			case <-ticker.C:
+				s.mu.Lock()
 				_ = s.f.Sync()
+				s.mu.Unlock()
 			case <-s.stop:
 				return
 			}
