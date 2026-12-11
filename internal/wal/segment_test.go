@@ -237,7 +237,7 @@ func TestOpenDirRejectsNonPositiveInterval(t *testing.T) {
 	for _, d := range []time.Duration{0, -time.Millisecond} {
 		s, err := OpenDir(t.TempDir(), WithSegmentSyncInterval(d))
 		if err == nil {
-			s.Close()
+			_ = s.Close()
 			t.Errorf("OpenDir() with interval %v: want error, got nil", d)
 		}
 	}
