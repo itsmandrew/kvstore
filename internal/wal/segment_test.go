@@ -5,10 +5,53 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/itsmandrew/kvstore/internal/record"
 )
+
+// spyFile records the order of Sync and Close calls, then does the real thing
+type spyFile struct {
+	file
+	events *[]string
+}
+
+func (f *spyFile) Sync() error {
+	*f.events = append(*f.events, "sync")
+	return f.file.Sync()
+}
+
+func (f *spyFile) Close() error {
+	*f.events = append(*f.events, "close")
+	return f.file.Close()
+}
+
+func TestRotateSyncsOldSegmentBeforeClosing(t *testing.T) {
+	w, err := OpenDir(t.TempDir(), WithMaxSegmentSize(100))
+	if err != nil {
+		t.Fatalf("OpenDir() error: %v", err)
+	}
+
+	defer w.Close()
+
+	var events []string
+	w.f = &spyFile{file: w.f, events: &events}
+
+	r := record.Record{Type: record.TypePut, Key: []byte("key"), Value: []byte("value")}
+
+	for i := 0; i < 4; i++ { // Triggers rotations
+		if err := w.Append(r); err != nil {
+			t.Fatalf("Append() error: %v", err)
+		}
+	}
+
+	want := []string{"sync", "close"}
+	if !slices.Equal(events, want) {
+		t.Fatalf("events = %v, want %v", events, want)
+	}
+
+}
 
 func TestRotationHappensAtTheLimit(t *testing.T) {
 	dir := t.TempDir()

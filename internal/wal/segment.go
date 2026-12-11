@@ -23,6 +23,16 @@ type SegmentedWAL struct {
 // SegmentOption changes how a SegmentedWAL is opened
 type SegmentOption func(*SegmentedWAL)
 
+// syncDir flushes the directory so the new file names survive a crash. It's a veriable
+// so tests can replace it.
+var syncDir = func(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
+
 // WithMaxSegmentSize rotates to a new segment once the active one passes n bytes.
 func WithMaxSegmentSize(n int64) SegmentOption {
 	return func(s *SegmentedWAL) {
@@ -54,6 +64,10 @@ func OpenDir(dir string, opts ...SegmentOption) (*SegmentedWAL, error) {
 	f, err := os.OpenFile(segmentPath(dir, s.id), os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, err
+	}
+
+	if err := syncDir(dir); err != nil {
+		return nil, errors.Join(err, f.Close())
 	}
 
 	// An existing segment already has bytes in it
@@ -138,6 +152,10 @@ func replayFile(path string, fn func(record.Record) error) error {
 
 // rotate closes the active segment and starts the next one.
 func (s *SegmentedWAL) rotate() error {
+	if err := s.f.Sync(); err != nil {
+		return err
+	}
+
 	if err := s.f.Close(); err != nil {
 		return err
 	}
@@ -149,7 +167,7 @@ func (s *SegmentedWAL) rotate() error {
 	}
 	s.f = f
 	s.size = 0
-	return nil
+	return syncDir(s.dir)
 }
 
 // listSegments returns the IDs of the segment files in dir, oldest first
