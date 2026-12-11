@@ -24,7 +24,8 @@ type SegmentedWAL struct {
 	interval time.Duration
 	done     chan struct{}
 	stop     chan struct{}
-	mu       sync.Mutex // guards f
+	mu       sync.Mutex // guards f and err
+	err      error      // First write, sync or rotate failure, never cleared
 }
 
 // SegmentOption changes how a SegmentedWAL is opened
@@ -116,6 +117,10 @@ func (s *SegmentedWAL) Append(r record.Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.err != nil {
+		return s.err
+	}
+
 	if len(r.Key)+len(r.Value) > record.MaxRecordSize {
 		return record.ErrTooLarge
 	}
@@ -124,18 +129,23 @@ func (s *SegmentedWAL) Append(r record.Record) error {
 
 	n, err := s.f.Write(data)
 	if err != nil {
+		s.err = err
 		return err
 	}
 	s.size += int64(n)
 
 	if s.policy == SyncAlways {
 		if err := s.f.Sync(); err != nil {
+			s.err = err
 			return err
 		}
 	}
 
 	if s.maxSize > 0 && s.size >= s.maxSize {
-		return s.rotate()
+		if err := s.rotate(); err != nil {
+			s.err = err
+			return err
+		}
 	}
 
 	return nil
