@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/itsmandrew/kvstore/internal/record"
 )
@@ -13,11 +14,15 @@ import (
 // SegmentedWAL is a log split into numbered files (000001.log, ...).
 // Only the newest file is written to.
 type SegmentedWAL struct {
-	dir     string
-	maxSize int64 // Rotate once the active segment passes this
-	f       file  // The active segment
-	id      int   // Its number, e.g. 3 means 000003.log
-	size    int64 // Bytes written to it so far
+	dir      string
+	maxSize  int64      // Rotate once the active segment passes this
+	f        file       // The active segment
+	id       int        // Its number, e.g. 3 means 000003.log
+	size     int64      // Bytes written to it so far
+	policy   SyncPolicy // when Append syncs
+	interval time.Duration
+	done     chan struct{}
+	stop     chan struct{}
 }
 
 // SegmentOption changes how a SegmentedWAL is opened
@@ -37,6 +42,20 @@ var syncDir = func(dir string) error {
 func WithMaxSegmentSize(n int64) SegmentOption {
 	return func(s *SegmentedWAL) {
 		s.maxSize = n
+	}
+}
+
+// WithSegmentSyncPolicy sets when appended records are forced to disk
+func WithSegmentSyncPolicy(p SyncPolicy) SegmentOption {
+	return func(s *SegmentedWAL) {
+		s.policy = p
+	}
+}
+
+func WithSegmentSyncInterval(d time.Duration) SegmentOption {
+	return func(s *SegmentedWAL) {
+		s.policy = syncInterval
+		s.interval = d
 	}
 }
 
@@ -96,6 +115,12 @@ func (s *SegmentedWAL) Append(r record.Record) error {
 	}
 	s.size += int64(n)
 
+	if s.policy == SyncAlways {
+		if err := s.f.Sync(); err != nil {
+			return err
+		}
+	}
+
 	if s.maxSize > 0 && s.size >= s.maxSize {
 		return s.rotate()
 	}
@@ -121,6 +146,10 @@ func (s *SegmentedWAL) Replay(fn func(r record.Record) error) error {
 
 // Close closes the active segment.
 func (s *SegmentedWAL) Close() error {
+	if s.stop != nil {
+		close(s.stop)
+		<-s.done
+	}
 	return s.f.Close()
 }
 
@@ -188,4 +217,24 @@ func listSegments(dir string) ([]int, error) {
 	}
 	return ids, nil
 
+}
+
+func (s *SegmentedWAL) startSyncLoop() {
+	s.stop = make(chan struct{})
+	s.done = make(chan struct{})
+
+	go func() {
+		ticker := time.NewTicker(s.interval)
+		defer ticker.Stop()
+		defer close(s.done) // Announce we have stopped
+
+		for {
+			select {
+			case <-ticker.C:
+				_ = s.f.Sync()
+			case <-s.stop:
+				return
+			}
+		}
+	}()
 }

@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/itsmandrew/kvstore/internal/record"
 )
@@ -50,7 +51,8 @@ func TestRotateSyncsOldSegmentBeforeClosing(t *testing.T) {
 		}
 	}
 
-	want := []string{"sync", "close"}
+	// 4 appends + 1 sync from rotate, then close
+	want := []string{"sync", "sync", "sync", "sync", "sync", "close"}
 	if !slices.Equal(events, want) {
 		t.Fatalf("events = %v, want %v", events, want)
 	}
@@ -157,5 +159,62 @@ func TestReplayReadsAllSegmentsInOrder(t *testing.T) {
 
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("replayed %d records, want %d (or order differs)\ngot:  %v\nwant: %v", len(got), len(want), got, want)
+	}
+}
+
+func TestSegmentedAppendSyncsByDefault(t *testing.T) {
+	f := &fakeFile{}
+	s := &SegmentedWAL{f: f}
+
+	if err := s.Append(record.Record{Type: record.TypePut, Key: []byte("a")}); err != nil {
+		t.Fatalf("Append() error: %v", err)
+	}
+
+	want := []string{"write", "sync"}
+	if !slices.Equal(f.calls, want) {
+		t.Errorf("calls = %v, want %v", f.calls, want)
+	}
+}
+
+func TestSegmentedAppendDoesNotSyncWithSyncNever(t *testing.T) {
+	f := &fakeFile{}
+	s := &SegmentedWAL{f: f}
+	WithSegmentSyncPolicy(SyncNever)(s)
+
+	if err := s.Append(record.Record{Type: record.TypePut, Key: []byte("a")}); err != nil {
+		t.Fatalf("Append() error: %v", err)
+	}
+
+	want := []string{"write"}
+	if !slices.Equal(f.calls, want) {
+		t.Errorf("calls = %v, want %v", f.calls, want)
+	}
+}
+
+func TestSegmentedSyncIntervalSyncsUntilClose(t *testing.T) {
+	f := &signalFile{synced: make(chan struct{}, 1)}
+	s := &SegmentedWAL{f: f}
+
+	WithSegmentSyncInterval(time.Millisecond)(s)
+	s.startSyncLoop()
+
+	select {
+	case <-f.synced:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no background sync")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+
+	select { // Clear any signal sent before Close returned
+	case <-f.synced:
+	default:
+	}
+
+	select {
+	case <-f.synced:
+		t.Error("synced after Close: goroutine still running")
+	case <-time.After(20 * time.Millisecond):
 	}
 }
