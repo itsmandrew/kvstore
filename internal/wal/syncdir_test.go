@@ -22,7 +22,11 @@ func TestRotateSyncsDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenDir() error: %v", err)
 	}
-	defer w.Close()
+	defer func() {
+		if err := w.Close(); err != nil {
+			t.Errorf("Close() error: %v", err)
+		}
+	}()
 
 	synced = nil
 
@@ -54,7 +58,11 @@ func TestOpenDirSyncsDirectoryOnCreate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenDir() error: %v", err)
 	}
-	defer w.Close()
+	defer func() {
+		if err := w.Close(); err != nil {
+			t.Errorf("Close() error: %v", err)
+		}
+	}()
 
 	want := []string{dir}
 	if !slices.Equal(synced, want) {

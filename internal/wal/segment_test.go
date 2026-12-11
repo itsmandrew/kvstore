@@ -33,7 +33,11 @@ func TestRotateSyncsOldSegmentBeforeClosing(t *testing.T) {
 		t.Fatalf("OpenDir() error: %v", err)
 	}
 
-	defer w.Close()
+	defer func() {
+		if err := w.Close(); err != nil {
+			t.Errorf("Close() error: %v", err)
+		}
+	}()
 
 	var events []string
 	w.f = &spyFile{file: w.f, events: &events}

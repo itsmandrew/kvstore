@@ -127,6 +127,7 @@ Needs Go (version in `go.mod`) and `golangci-lint`.
 make test    # all tests, with the race detector
 make lint
 make bench
+make hooks   # run lint before every commit (pre-commit hook)
 
 # fuzz the record decoder
 go test -run='^$' -fuzz=FuzzDecode -fuzztime=30s ./internal/record

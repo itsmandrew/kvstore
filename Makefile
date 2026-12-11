@@ -1,4 +1,4 @@
-.PHONY: test testsum fmt bench lint
+.PHONY: test testsum fmt bench lint hooks
 
 test:
 	go test -race ./...
@@ -14,3 +14,6 @@ bench:
 
 lint:
 	golangci-lint run
+
+hooks:
+	git config core.hooksPath .githooks
