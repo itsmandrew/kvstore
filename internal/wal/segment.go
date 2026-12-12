@@ -175,7 +175,7 @@ func (s *SegmentedWAL) Close() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.f.Close()
+	return errors.Join(s.err, s.f.Close())
 }
 
 // segmentPath returns the path of segment id, e.g. dir/000001.log
@@ -257,7 +257,9 @@ func (s *SegmentedWAL) startSyncLoop() {
 			select {
 			case <-ticker.C:
 				s.mu.Lock()
-				_ = s.f.Sync()
+				if err := s.f.Sync(); err != nil && s.err == nil {
+					s.err = err
+				}
 				s.mu.Unlock()
 			case <-s.stop:
 				return

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/itsmandrew/kvstore/internal/record"
 )
@@ -171,5 +172,42 @@ func TestSegmentedAppendRefusedAfterFailedRotate(t *testing.T) {
 
 	if f.writes != 1 {
 		t.Errorf("writes = %d, want 1 (nothing written after a failed rotate)", f.writes)
+	}
+}
+
+func TestSegmentedAppendReportsBackgroundSyncError(t *testing.T) {
+	s := &SegmentedWAL{f: failingFile{}}
+	WithSegmentSyncInterval(time.Millisecond)(s)
+	s.startSyncLoop()
+
+	t.Cleanup(func() { _ = s.Close() })
+
+	r := record.Record{Type: record.TypePut, Key: []byte("a")}
+	deadline := time.Now().Add(5 * time.Second)
+
+	for time.Now().Before(deadline) {
+		if err := s.Append(r); errors.Is(err, errDisk) {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("Append() never reported the background sync error")
+}
+
+func TestSegmentedCloseReportsBackgroundSyncError(t *testing.T) {
+	f := &flakyFile{failed: make(chan struct{})}
+	s := &SegmentedWAL{f: f}
+
+	WithSegmentSyncInterval(time.Millisecond)(s)
+	s.startSyncLoop()
+
+	select {
+	case <-f.failed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no background sync")
+	}
+
+	if err := s.Close(); !errors.Is(err, errDisk) {
+		t.Errorf("Close() error = %v, want %v", err, errDisk)
 	}
 }
