@@ -25,7 +25,7 @@ func writeRecords(t *testing.T, dir string, n int, opts ...SegmentOption) {
 			Key:   []byte(fmt.Sprintf("k%d", i)),
 			Value: []byte(fmt.Sprintf("v%d", i)),
 		}
-		if err := s.Append(r); err != nil {
+		if _, err := s.Append(r); err != nil {
 			t.Fatalf("Append() error: %v", err)
 		}
 	}
@@ -114,7 +114,7 @@ func TestAppendAfterRecoverySurvivesReopen(t *testing.T) {
 	}
 
 	extra := record.Record{Type: record.TypePut, Key: []byte("k9"), Value: []byte("v9")}
-	if err := s.Append(extra); err != nil {
+	if _, err := s.Append(extra); err != nil {
 		t.Fatalf("Append() error: %v", err)
 	}
 	if err := s.Close(); err != nil {

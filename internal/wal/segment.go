@@ -28,6 +28,13 @@ type SegmentedWAL struct {
 	err      error      // First write, sync or rotate failure, never cleared
 }
 
+// Location says where a record lives on disk.
+type Location struct {
+	FileID int
+	Offset int64
+	Size   int
+}
+
 // SegmentOption changes how a SegmentedWAL is opened
 type SegmentOption func(*SegmentedWAL)
 
@@ -113,42 +120,45 @@ func OpenDir(dir string, opts ...SegmentOption) (*SegmentedWAL, error) {
 }
 
 // Append adds a record to the active segment.
-func (s *SegmentedWAL) Append(r record.Record) error {
+func (s *SegmentedWAL) Append(r record.Record) (Location, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.err != nil {
-		return s.err
+		return Location{}, s.err
 	}
 
 	if len(r.Key)+len(r.Value) > record.MaxRecordSize {
-		return record.ErrTooLarge
+		return Location{}, record.ErrTooLarge
 	}
 
 	data := record.Encode(r)
 
+	// Where this record will land, read before rotate changes id and size
+	loc := Location{FileID: s.id, Offset: s.size, Size: len(data)}
+
 	n, err := s.f.Write(data)
 	if err != nil {
 		s.err = err
-		return err
+		return Location{}, err
 	}
 	s.size += int64(n)
 
 	if s.policy == SyncAlways {
 		if err := s.f.Sync(); err != nil {
 			s.err = err
-			return err
+			return Location{}, err
 		}
 	}
 
 	if s.maxSize > 0 && s.size >= s.maxSize {
 		if err := s.rotate(); err != nil {
 			s.err = err
-			return err
+			return Location{}, err
 		}
 	}
 
-	return nil
+	return loc, nil
 }
 
 // Replay calls fn for every record in every segment, oldest first.

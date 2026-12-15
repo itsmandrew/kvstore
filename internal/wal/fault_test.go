@@ -120,15 +120,15 @@ func TestSegmentedAppendRefusedAfterFailedWrite(t *testing.T) {
 
 	s.f = &faultFile{file: s.f, failOn: 2, keep: 5}
 
-	if err := s.Append(r); err != nil {
+	if _, err := s.Append(r); err != nil {
 		t.Fatalf("first Append() error: %v", err)
 	}
 
-	if err := s.Append(r); !errors.Is(err, errDisk) {
+	if _, err := s.Append(r); !errors.Is(err, errDisk) {
 		t.Fatalf("second Append() error = %v, want %v", err, errDisk)
 	}
 
-	if err := s.Append(r); !errors.Is(err, errDisk) {
+	if _, err := s.Append(r); !errors.Is(err, errDisk) {
 		t.Errorf("Append() after a failed write = %v, want %v", err, errDisk)
 	}
 }
@@ -141,11 +141,11 @@ func TestSegmentedAppendRefusedAfterFailedSync(t *testing.T) {
 
 	r := record.Record{Type: record.TypePut, Key: []byte("a"), Value: []byte("1")}
 
-	if err := s.Append(r); !errors.Is(err, errDisk) {
+	if _, err := s.Append(r); !errors.Is(err, errDisk) {
 		t.Fatalf("first Append() error = %v, want %v", err, errDisk)
 	}
 
-	if err := s.Append(r); !errors.Is(err, errDisk) {
+	if _, err := s.Append(r); !errors.Is(err, errDisk) {
 		t.Errorf("Append() after a failed sync = %v, want %v", err, errDisk)
 	}
 
@@ -162,11 +162,11 @@ func TestSegmentedAppendRefusedAfterFailedRotate(t *testing.T) {
 	// maxSize 1 makes every record fill the segment.
 	s := &SegmentedWAL{f: f, maxSize: 1, policy: SyncNever}
 
-	if err := s.Append(r); !errors.Is(err, errDisk) {
+	if _, err := s.Append(r); !errors.Is(err, errDisk) {
 		t.Fatalf("first Append() error = %v, want %v", err, errDisk)
 	}
 
-	if err := s.Append(r); !errors.Is(err, errDisk) {
+	if _, err := s.Append(r); !errors.Is(err, errDisk) {
 		t.Errorf("Append() after a failed rotate = %v, want %v", err, errDisk)
 	}
 
@@ -186,7 +186,7 @@ func TestSegmentedAppendReportsBackgroundSyncError(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 
 	for time.Now().Before(deadline) {
-		if err := s.Append(r); errors.Is(err, errDisk) {
+		if _, err := s.Append(r); errors.Is(err, errDisk) {
 			return
 		}
 		time.Sleep(time.Millisecond)

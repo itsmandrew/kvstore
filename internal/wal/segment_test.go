@@ -67,7 +67,7 @@ func TestRotateSyncsOldSegmentBeforeClosing(t *testing.T) {
 	r := record.Record{Type: record.TypePut, Key: []byte("key"), Value: []byte("value")}
 
 	for i := 0; i < 4; i++ { // Triggers rotations
-		if err := w.Append(r); err != nil {
+		if _, err := w.Append(r); err != nil {
 			t.Fatalf("Append() error: %v", err)
 		}
 	}
@@ -96,7 +96,7 @@ func TestRotationHappensAtTheLimit(t *testing.T) {
 	size := int64(record.EncodedSize(len(r.Key), len(r.Value))) // 25
 
 	for i := 0; i < 5; i++ {
-		if err := w.Append(r); err != nil {
+		if _, err := w.Append(r); err != nil {
 			t.Fatalf("Append() error: %v", err)
 		}
 	}
@@ -138,7 +138,7 @@ func TestReplayReadsAllSegmentsInOrder(t *testing.T) {
 	}
 
 	for _, r := range want {
-		if err := w.Append(r); err != nil {
+		if _, err := w.Append(r); err != nil {
 			t.Fatalf("Append() error: %v", err)
 		}
 	}
@@ -161,7 +161,7 @@ func TestReplayReadsAllSegmentsInOrder(t *testing.T) {
 
 	extra := record.Record{Type: record.TypePut, Key: []byte("k10"), Value: []byte("v10")}
 
-	if err := w.Append(extra); err != nil {
+	if _, err := w.Append(extra); err != nil {
 		t.Fatalf("Append() after reopen error: %v", err)
 	}
 
@@ -187,7 +187,7 @@ func TestSegmentedAppendSyncsByDefault(t *testing.T) {
 	f := &fakeFile{}
 	s := &SegmentedWAL{f: f}
 
-	if err := s.Append(record.Record{Type: record.TypePut, Key: []byte("a")}); err != nil {
+	if _, err := s.Append(record.Record{Type: record.TypePut, Key: []byte("a")}); err != nil {
 		t.Fatalf("Append() error: %v", err)
 	}
 
@@ -202,7 +202,7 @@ func TestSegmentedAppendDoesNotSyncWithSyncNever(t *testing.T) {
 	s := &SegmentedWAL{f: f}
 	WithSegmentSyncPolicy(SyncNever)(s)
 
-	if err := s.Append(record.Record{Type: record.TypePut, Key: []byte("a")}); err != nil {
+	if _, err := s.Append(record.Record{Type: record.TypePut, Key: []byte("a")}); err != nil {
 		t.Fatalf("Append() error: %v", err)
 	}
 
@@ -274,7 +274,7 @@ func TestSyncLoopAndRotationDoNotRace(t *testing.T) {
 	r := record.Record{Type: record.TypePut, Key: []byte("key"), Value: []byte("value")}
 
 	for i := 0; i < 100; i++ { // 25 rotations
-		if err := s.Append(r); err != nil {
+		if _, err := s.Append(r); err != nil {
 			t.Fatalf("Append() error: %v", err)
 		}
 	}
@@ -293,7 +293,7 @@ func TestCloseSyncUnflushedRecordsForInterval(t *testing.T) {
 
 	r := record.Record{Type: record.TypePut, Key: []byte("a"), Value: []byte("1")}
 
-	if err := s.Append(r); err != nil {
+	if _, err := s.Append(r); err != nil {
 		t.Fatalf("Append() error: %v", err)
 	}
 
@@ -304,5 +304,42 @@ func TestCloseSyncUnflushedRecordsForInterval(t *testing.T) {
 	want := []string{"write", "sync", "close"}
 	if !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %v, want %v", f.calls, want)
+	}
+}
+
+func TestAppendReturnsWhereTheRecordLives(t *testing.T) {
+	// 21-byte records ("k0"/"v0"), rotating at 100 bytes: 5 per segment
+	s, err := OpenDir(t.TempDir(), WithMaxSegmentSize(100))
+
+	if err != nil {
+		t.Fatalf("OpenDir() error: %v", err)
+	}
+
+	t.Cleanup(func() { _ = s.Close() })
+
+	r := record.Record{Type: record.TypePut, Key: []byte("k0"), Value: []byte("v0")}
+	size := record.EncodedSize(len(r.Key), len(r.Value)) // 21
+
+	var got []Location
+
+	for i := 0; i < 6; i++ {
+		loc, err := s.Append(r)
+		if err != nil {
+			t.Fatalf("Append() error: %v", err)
+		}
+		got = append(got, loc)
+	}
+
+	want := []Location{
+		{FileID: 1, Offset: 0, Size: size},
+		{FileID: 1, Offset: 21, Size: size},
+		{FileID: 1, Offset: 42, Size: size},
+		{FileID: 1, Offset: 63, Size: size},
+		{FileID: 1, Offset: 84, Size: size},
+		{FileID: 2, Offset: 0, Size: size}, // the 5th record filled segment 1
+	}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("locations = %v, want %v", got, want)
 	}
 }

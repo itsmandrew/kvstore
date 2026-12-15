@@ -32,7 +32,7 @@ func TestRotateSyncsDirectory(t *testing.T) {
 
 	r := record.Record{Type: record.TypePut, Key: []byte("key"), Value: []byte("value")}
 	for i := 0; i < 4; i++ { // the 4th fills the segment and rotates
-		if err := w.Append(r); err != nil {
+		if _, err := w.Append(r); err != nil {
 			t.Fatalf("Append() error: %v", err)
 		}
 	}
