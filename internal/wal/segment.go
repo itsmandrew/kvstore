@@ -246,6 +246,17 @@ func (s *SegmentedWAL) Close() error {
 	return errors.Join(s.err, syncErr, s.f.Close())
 }
 
+// Read returns the record stored at loc.
+func (s *SegmentedWAL) Read(loc Location) (record.Record, error) {
+	f, err := os.Open(segmentPath(s.dir, loc.FileID))
+	if err != nil {
+		return record.Record{}, err
+	}
+
+	defer func() { _ = f.Close() }() // Read-only, close error not actionable
+	return record.Decode(io.NewSectionReader(f, loc.Offset, int64(loc.Size)))
+}
+
 // segmentPath returns the path of segment id, e.g. dir/000001.log
 func segmentPath(dir string, id int) string {
 	return filepath.Join(dir, fmt.Sprintf("%06d.log", id))

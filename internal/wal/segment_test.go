@@ -343,3 +343,64 @@ func TestAppendReturnsWhereTheRecordLives(t *testing.T) {
 		t.Errorf("locations = %v, want %v", got, want)
 	}
 }
+
+func TestReadReturnsTheRecordAtLocation(t *testing.T) {
+	// 21-byte records, rotating at 100 bytes; 5 in segment 1, the rest in segment 2
+	s, err := OpenDir(t.TempDir(), WithMaxSegmentSize(100))
+	if err != nil {
+		t.Fatalf("OpenDir() error: %v", err)
+	}
+
+	t.Cleanup(func() { _ = s.Close() })
+
+	var recs []record.Record
+	var locs []Location
+
+	for i := 0; i < 7; i++ {
+		r := record.Record{
+			Type:  record.TypePut,
+			Key:   []byte(fmt.Sprintf("k%d", i)),
+			Value: []byte(fmt.Sprintf("v%d", i)),
+		}
+
+		loc, err := s.Append(r)
+		if err != nil {
+			t.Fatalf("Append() error: %v", err)
+		}
+		recs = append(recs, r)
+		locs = append(locs, loc)
+	}
+
+	for i := len(locs) - 1; i >= 0; i-- {
+		got, err := s.Read(locs[i])
+		if err != nil {
+			t.Fatalf("Read(%v) error: %v", locs[i], err)
+		}
+
+		if !reflect.DeepEqual(got, recs[i]) {
+			t.Errorf("Read(%v) = %v, want %v", locs[i], got, recs[i])
+		}
+	}
+}
+
+func TestAppendWorksAfterRead(t *testing.T) {
+	s, err := OpenDir(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenDir() error: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	r := record.Record{Type: record.TypePut, Key: []byte("a"), Value: []byte("1")}
+	loc, err := s.Append(r)
+	if err != nil {
+		t.Fatalf("Append() error: %v", err)
+	}
+
+	if _, err := s.Read(loc); err != nil {
+		t.Fatalf("Read() error: %v", err)
+	}
+
+	if _, err := s.Append(r); err != nil {
+		t.Errorf("Append() after Read error: %v", err)
+	}
+}
