@@ -166,6 +166,12 @@ func (s *SegmentedWAL) Append(r record.Record) (Location, error) {
 // record at the end of the newest segment is a torn tail from a crash and is
 // skipped. In an older segment it is corruption, so it is an error.
 func (s *SegmentedWAL) Replay(fn func(r record.Record) error) (int64, error) {
+	return s.ReplayWithLocation(func(_ Location, r record.Record) error {
+		return fn(r)
+	})
+}
+
+func (s *SegmentedWAL) ReplayWithLocation(fn func(Location, record.Record) error) (int64, error) {
 	ids, err := listSegments(s.dir)
 	if err != nil {
 		return 0, err
@@ -174,42 +180,44 @@ func (s *SegmentedWAL) Replay(fn func(r record.Record) error) (int64, error) {
 	var end int64
 	for i, id := range ids {
 		newest := i == len(ids)-1
-		end, err = replayFile(segmentPath(s.dir, id), newest, fn)
+		end, err = replayFile(s.dir, id, newest, fn)
 		if err != nil {
 			return 0, err
 		}
 	}
-
 	return end, nil
 }
 
 // replayFile calls fn for every record in one segment file and returns where
 // the last complete record ends. If tolerateTorn is set, a cut-off last record
 // ends the replay quietly instead of failing.
-func replayFile(path string, tolerateTorn bool, fn func(record.Record) error) (int64, error) {
-	f, err := os.Open(path)
+func replayFile(dir string, id int, tolerateTorn bool, fn func(Location, record.Record) error) (int64, error) {
+	f, err := os.Open(segmentPath(dir, id))
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = f.Close() }() // read-only, close error is not actionable
-
+	defer func() { _ = f.Close() }() // Read-only, close error is not actionable
+	var end int64
 	cr := &countingReader{r: f}
-	var end int64 // where the last complete record ended
 
 	for {
 		r, err := record.Decode(cr)
 		if errors.Is(err, io.EOF) {
-			return end, nil // clean end of this segment
+			return end, nil
 		}
 		if tolerateTorn && errors.Is(err, io.ErrUnexpectedEOF) {
-			return end, nil // torn tail, keep everything before it
+			return end, nil
 		}
 		if err != nil {
-			return 0, err // corrupt, or torn in an older segment
-		}
-		if err := fn(r); err != nil {
 			return 0, err
 		}
+
+		// Record starts where the last one ended
+		loc := Location{FileID: id, Offset: end, Size: int(cr.n - end)}
+		if err := fn(loc, r); err != nil {
+			return 0, err
+		}
+
 		end = cr.n
 	}
 }

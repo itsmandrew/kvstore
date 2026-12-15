@@ -404,3 +404,39 @@ func TestAppendWorksAfterRead(t *testing.T) {
 		t.Errorf("Append() after Read error: %v", err)
 	}
 }
+
+func TestReplayWithLocationMatchesAppend(t *testing.T) {
+	// 21-byte records, rotating at 100 bytes: 5 in segment 1, the rest in segment 2
+	s, err := OpenDir(t.TempDir(), WithMaxSegmentSize(100))
+	if err != nil {
+		t.Fatalf("OpenDir() error: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	var want []Location
+	for i := 0; i < 7; i++ {
+		r := record.Record{
+			Type:  record.TypePut,
+			Key:   []byte(fmt.Sprintf("k%d", i)),
+			Value: []byte(fmt.Sprintf("v%d", i)),
+		}
+		loc, err := s.Append(r)
+		if err != nil {
+			t.Fatalf("Append() error: %v", err)
+		}
+		want = append(want, loc)
+	}
+
+	var got []Location
+	_, err = s.ReplayWithLocation(func(loc Location, _ record.Record) error {
+		got = append(got, loc)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("ReplayWithLocation() error: %v", err)
+	}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("replayed locations = %v, want %v", got, want)
+	}
+}
