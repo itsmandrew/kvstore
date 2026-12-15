@@ -12,6 +12,27 @@ import (
 	"github.com/itsmandrew/kvstore/internal/record"
 )
 
+// recordingFile writes down each call it gets, and does nothing else
+type recordingFile struct {
+	file
+	calls []string
+}
+
+func (f *recordingFile) Write(p []byte) (int, error) {
+	f.calls = append(f.calls, "write")
+	return len(p), nil
+}
+
+func (f *recordingFile) Sync() error {
+	f.calls = append(f.calls, "sync")
+	return nil
+}
+
+func (f *recordingFile) Close() error {
+	f.calls = append(f.calls, "close")
+	return nil
+}
+
 // spyFile records the order of Sync and Close calls, then does the real thing
 type spyFile struct {
 	file
@@ -260,5 +281,28 @@ func TestSyncLoopAndRotationDoNotRace(t *testing.T) {
 
 	if err := s.Close(); err != nil {
 		t.Fatalf("Close() error: %v", err)
+	}
+}
+
+func TestCloseSyncUnflushedRecordsForInterval(t *testing.T) {
+	f := &recordingFile{}
+	s := &SegmentedWAL{f: f}
+
+	WithSegmentSyncInterval(time.Hour)(s)
+	s.startSyncLoop()
+
+	r := record.Record{Type: record.TypePut, Key: []byte("a"), Value: []byte("1")}
+
+	if err := s.Append(r); err != nil {
+		t.Fatalf("Append() error: %v", err)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+
+	want := []string{"write", "sync", "close"}
+	if !slices.Equal(f.calls, want) {
+		t.Errorf("calls = %v, want %v", f.calls, want)
 	}
 }

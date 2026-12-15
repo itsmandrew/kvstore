@@ -175,7 +175,13 @@ func (s *SegmentedWAL) Close() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return errors.Join(s.err, s.f.Close())
+
+	var syncErr error
+
+	if s.policy == syncInterval {
+		syncErr = s.f.Sync()
+	}
+	return errors.Join(s.err, syncErr, s.f.Close())
 }
 
 // segmentPath returns the path of segment id, e.g. dir/000001.log
