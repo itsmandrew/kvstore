@@ -169,7 +169,7 @@ func TestReplayReadsAllSegmentsInOrder(t *testing.T) {
 
 	// Replay must return all 11 records, oldest first
 	var got []record.Record
-	err = w.Replay(func(r record.Record) error {
+	_, err = w.Replay(func(r record.Record) error {
 		got = append(got, r)
 		return nil
 	})

@@ -151,18 +151,70 @@ func (s *SegmentedWAL) Append(r record.Record) error {
 	return nil
 }
 
-// Replay calls fn for every record in every segment, oldest first
-func (s *SegmentedWAL) Replay(fn func(r record.Record) error) error {
+// Replay calls fn for every record in every segment, oldest first.
+// It returns where the last good record in the newest segment ends. A cut-off
+// record at the end of the newest segment is a torn tail from a crash and is
+// skipped. In an older segment it is corruption, so it is an error.
+func (s *SegmentedWAL) Replay(fn func(r record.Record) error) (int64, error) {
 	ids, err := listSegments(s.dir)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
-	for _, id := range ids {
-		if err := replayFile(segmentPath(s.dir, id), fn); err != nil {
-			return err
+	var end int64
+	for i, id := range ids {
+		newest := i == len(ids)-1
+		end, err = replayFile(segmentPath(s.dir, id), newest, fn)
+		if err != nil {
+			return 0, err
 		}
 	}
+
+	return end, nil
+}
+
+// replayFile calls fn for every record in one segment file and returns where
+// the last complete record ends. If tolerateTorn is set, a cut-off last record
+// ends the replay quietly instead of failing.
+func replayFile(path string, tolerateTorn bool, fn func(record.Record) error) (int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = f.Close() }() // read-only, close error is not actionable
+
+	cr := &countingReader{r: f}
+	var end int64 // where the last complete record ended
+
+	for {
+		r, err := record.Decode(cr)
+		if errors.Is(err, io.EOF) {
+			return end, nil // clean end of this segment
+		}
+		if tolerateTorn && errors.Is(err, io.ErrUnexpectedEOF) {
+			return end, nil // torn tail, keep everything before it
+		}
+		if err != nil {
+			return 0, err // corrupt, or torn in an older segment
+		}
+		if err := fn(r); err != nil {
+			return 0, err
+		}
+		end = cr.n
+	}
+}
+
+// Truncate cuts the active (newest) segment down to size bytes. After a crash
+// call it with the end offset from Replay to drop a torn tail, so new records
+// are not written behind the broken bytes.
+func (s *SegmentedWAL) Truncate(size int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.f.Truncate(size); err != nil {
+		return err
+	}
+	s.size = size
 
 	return nil
 }
@@ -187,27 +239,6 @@ func (s *SegmentedWAL) Close() error {
 // segmentPath returns the path of segment id, e.g. dir/000001.log
 func segmentPath(dir string, id int) string {
 	return filepath.Join(dir, fmt.Sprintf("%06d.log", id))
-}
-
-func replayFile(path string, fn func(record.Record) error) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }() // read-only, close error is not actionable
-
-	for {
-		r, err := record.Decode(f)
-		if errors.Is(err, io.EOF) {
-			return nil // Clean end of this segment
-		}
-		if err != nil {
-			return err // Torn or corrup
-		}
-		if err := fn(r); err != nil {
-			return err
-		}
-	}
 }
 
 // rotate closes the active segment and starts the next one.
