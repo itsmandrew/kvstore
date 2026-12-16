@@ -188,6 +188,28 @@ func (s *SegmentedWAL) ReplayWithLocation(fn func(Location, record.Record) error
 	return end, nil
 }
 
+// ClosedSegments returns the IDs of the segments that are no longer written
+// to, oldest first.
+func (s *SegmentedWAL) ClosedSegments() ([]int, error) {
+	s.mu.Lock()
+	active := s.id // Read under the lock, because rotate changes it
+	s.mu.Unlock()
+
+	ids, err := listSegments(s.dir)
+	if err != nil {
+		return nil, err
+	}
+
+	var closed []int
+	for _, id := range ids {
+		if id < active {
+			closed = append(closed, id)
+		}
+	}
+
+	return closed, nil
+}
+
 // replayFile calls fn for every record in one segment file and returns where
 // the last complete record ends. If tolerateTorn is set, a cut-off last record
 // ends the replay quietly instead of failing.

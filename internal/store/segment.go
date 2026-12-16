@@ -70,6 +70,10 @@ func (s *SegmentStore) Get(key []byte) ([]byte, error) {
 	return rec.Value, nil
 }
 
+func (s *SegmentStore) Merge() error {
+	return nil
+}
+
 func (s *SegmentStore) Delete(key []byte) error {
 	r := record.Record{Type: record.TypeDelete, Key: key}
 	s.mu.Lock()
