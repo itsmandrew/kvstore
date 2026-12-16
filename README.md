@@ -81,6 +81,29 @@ It writes the new log to `wal.log.tmp`, syncs it, then renames it over the real 
 
 If the new log cannot be opened after the swap, the store refuses further writes rather than lose them.
 
+## Segmented store
+
+`SegmentStore` keeps values on disk, so memory only holds the keys. The log is split into numbered files (`000001.log`, `000002.log`, ...) and only the newest one is written to.
+
+```go
+s, err := store.OpenSegmentStore("data", wal.WithMaxSegmentSize(4<<20))
+if err != nil {
+	log.Fatal(err)
+}
+defer s.Close()
+```
+
+```
+Put   ->  append to the newest segment  ->  index[key] = {file, offset, size}
+Get   ->  look up the location in the index, read that record from disk
+Open  ->  replay every segment, oldest first, to rebuild the index
+```
+
+- **Rotation:** once the newest segment passes `WithMaxSegmentSize`, it is synced, closed, and a new segment starts. The folder is synced so the new file name survives a crash. Without that option the log never rotates.
+- **Sync policies and errors:** `wal.WithSegmentSyncPolicy` and `wal.WithSegmentSyncInterval` work like the options in the durability table. After a failed write, sync or rotation, the store refuses all later writes, and `Close` reports a failed background sync.
+- **Recovery:** a torn tail in the newest segment is cut off. A cut-off record in an older segment is an error, because rotation syncs a segment before closing it.
+- **Not built yet:** merging old segments, so dead records pile up until that is added.
+
 ## Crash recovery
 
 When the store opens, it replays the log:
@@ -110,8 +133,8 @@ The header has its own checksum so that a damaged length is caught before it is 
 ```
 cmd/kv/            command-line tool (placeholder)
 internal/record/   record encoding and checksums
-internal/wal/      append-only log, replay, sync policies
-internal/store/    in-memory and durable stores, compaction
+internal/wal/      append-only log, segmented log, replay, sync policies
+internal/store/    in-memory, durable and segment stores, compaction
 internal/memtable/ planned (part 2)
 internal/sstable/  planned (part 2)
 internal/lsm/      planned (part 2)
@@ -125,6 +148,7 @@ Needs Go (version in `go.mod`) and `golangci-lint`.
 
 ```sh
 make test    # all tests, with the race detector
+make testsum # same tests, shown with gotestsum
 make lint
 make bench
 make hooks   # run lint before every commit (pre-commit hook)
@@ -135,7 +159,8 @@ go test -run='^$' -fuzz=FuzzDecode -fuzztime=30s ./internal/record
 
 ## Known limitations
 
-- All keys and values are held in memory.
+- `DurableStore` holds all keys and values in memory. `SegmentStore` holds only the keys and their locations.
+- `SegmentStore` has no merging of old segments yet, so it only grows.
 - Nothing stops two processes opening the same log (no file lock).
-- The directory is not synced after the log file is created.
+- `DurableStore` does not sync the directory after it creates the log file.
 - Junk or zeros left at the end of the log by a crash are treated as corruption, so the store will not open.
