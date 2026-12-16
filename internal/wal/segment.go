@@ -35,6 +35,14 @@ type Location struct {
 	Size   int
 }
 
+// MergeWriter writes merged records to a temp file, then swaps it in on Commit
+type MergeWriter struct {
+	dir  string
+	id   int      // the closed segment the result will replace
+	f    *os.File // the temp file
+	size int64    // bytes written so far
+}
+
 // SegmentOption changes how a SegmentedWAL is opened
 type SegmentOption func(*SegmentedWAL)
 
@@ -285,6 +293,53 @@ func (s *SegmentedWAL) Read(loc Location) (record.Record, error) {
 
 	defer func() { _ = f.Close() }() // Read-only, close error not actionable
 	return record.Decode(io.NewSectionReader(f, loc.Offset, int64(loc.Size)))
+}
+
+func (s *SegmentedWAL) BeginMerge(id int) (*MergeWriter, error) {
+	s.mu.Lock()
+	active := s.id
+	s.mu.Unlock()
+
+	if id < 1 || id >= active {
+		return nil, fmt.Errorf("wal: segment %d is not a closed segment", id)
+	}
+
+	// O_TRUNC throws away junk left by a crash during an earlier merge
+	f, err := os.OpenFile(segmentPath(s.dir, id)+".tmp", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	return &MergeWriter{dir: s.dir, id: id, f: f}, nil
+}
+
+// Append writes r to the temp file and returns where it will live after Commit
+func (m *MergeWriter) Append(r record.Record) (Location, error) {
+	data := record.Encode(r)
+
+	n, err := m.f.Write(data)
+	if err != nil {
+		return Location{}, err
+	}
+
+	loc := Location{FileID: m.id, Offset: m.size, Size: len(data)}
+	m.size += int64(n)
+
+	return loc, nil
+}
+
+func (m *MergeWriter) Commit() error {
+	if err := m.f.Sync(); err != nil {
+		return errors.Join(err, m.f.Close())
+	}
+	if err := m.f.Close(); err != nil {
+		return err
+	}
+
+	final := segmentPath(m.dir, m.id)
+	if err := os.Rename(final+".tmp", final); err != nil {
+		return err
+	}
+	return syncDir(m.dir)
 }
 
 // segmentPath returns the path of segment id, e.g. dir/000001.log

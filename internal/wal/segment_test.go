@@ -1,6 +1,7 @@
 package wal
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -478,5 +479,81 @@ func TestClosedSegmentsExcludesTheActiveOne(t *testing.T) {
 
 	if want := []int{1, 2}; !slices.Equal(got, want) {
 		t.Errorf("ClosedSegments() = %v, want %v", got, want)
+	}
+}
+
+func TestMergeWriterReplacesTheTargetSegment(t *testing.T) {
+	dir := t.TempDir()
+	// 21-byte records, rotating at 100 bytes: segments 1 and 2 are full, 3 is active
+	s, err := OpenDir(dir, WithMaxSegmentSize(100))
+
+	if err != nil {
+		t.Fatalf("OpenDir() error: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	for i := 0; i < 12; i++ {
+		r := record.Record{
+			Type:  record.TypePut,
+			Key:   []byte(fmt.Sprintf("k%d", i)),
+			Value: []byte(fmt.Sprintf("v%d", i)),
+		}
+		if _, err := s.Append(r); err != nil {
+			t.Fatalf("Append() error: %v", err)
+		}
+	}
+
+	m, err := s.BeginMerge(2)
+	if err != nil {
+		t.Fatalf("BeginMerge() error: %v", err)
+	}
+
+	var recs []record.Record
+	var locs []Location
+	for i := 0; i < 3; i++ {
+		r := record.Record{
+			Type:  record.TypePut,
+			Key:   []byte(fmt.Sprintf("m%d", i)),
+			Value: []byte(fmt.Sprintf("w%d", i)),
+		}
+		loc, err := m.Append(r)
+		if err != nil {
+			t.Fatalf("merge Append() error: %v", err)
+		}
+		recs = append(recs, r)
+		locs = append(locs, loc)
+	}
+
+	// Before commit: the work is in a temp file and seg 2 is untouched
+	if _, err := os.Stat(segmentPath(dir, 2) + ".tmp"); err != nil {
+		t.Errorf("temp file missing before Commit: %v", err)
+	}
+
+	if info, err := os.Stat(segmentPath(dir, 2)); err != nil || info.Size() != 105 {
+		t.Errorf("segment 2 changed before Commit: %v, %v", info, err)
+	}
+
+	if err := m.Commit(); err != nil {
+		t.Fatalf("Commit() error: %v", err)
+	}
+
+	// After commit, no temp file, and segment 2 holds exactly the 3 merged records
+	if _, err := os.Stat(segmentPath(dir, 2) + ".tmp"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("temp file still there after Commit: %v", err)
+	}
+
+	if info, err := os.Stat(segmentPath(dir, 2)); err != nil || info.Size() != 63 {
+		t.Errorf("segment 2 after Commit: %v, %v; want 63 bytes", info, err)
+	}
+
+	for i, loc := range locs {
+		want := Location{FileID: 2, Offset: int64(i * 21), Size: 21}
+		if loc != want {
+			t.Errorf("location %d = %v, want %v", i, loc, want)
+		}
+		got, err := s.Read(loc)
+		if err != nil {
+			t.Errorf("Read(%v) = %v, %v; want %v", loc, got, err, recs[i])
+		}
 	}
 }
