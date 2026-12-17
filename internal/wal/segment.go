@@ -342,6 +342,27 @@ func (m *MergeWriter) Commit() error {
 	return syncDir(m.dir)
 }
 
+func (s *SegmentedWAL) RemoveSegments(ids []int) error {
+	s.mu.Lock()
+	active := s.id
+	s.mu.Unlock()
+
+	// Check everything first, so a bad ID deletes nothing
+	for _, id := range ids {
+		if id >= active {
+			return fmt.Errorf("wal: segment %d is not a closed segment", id)
+		}
+	}
+
+	for _, id := range ids {
+		err := os.Remove(segmentPath(s.dir, id))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return syncDir(s.dir)
+}
+
 // segmentPath returns the path of segment id, e.g. dir/000001.log
 func segmentPath(dir string, id int) string {
 	return filepath.Join(dir, fmt.Sprintf("%06d.log", id))

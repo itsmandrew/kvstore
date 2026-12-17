@@ -557,3 +557,51 @@ func TestMergeWriterReplacesTheTargetSegment(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoveSegmentsDeletesClosedOnes(t *testing.T) {
+	dir := t.TempDir()
+	// 21-byte records, rotating at 100 bytes, seg 1 & 2 are closed, 3 is active
+	s, err := OpenDir(dir, WithMaxSegmentSize(100))
+	if err != nil {
+		t.Fatalf("OpenDir() error: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	for i := 0; i < 12; i++ {
+		r := record.Record{
+			Type:  record.TypePut,
+			Key:   []byte(fmt.Sprintf("k%d", i)),
+			Value: []byte(fmt.Sprintf("v%d", i)),
+		}
+		if _, err := s.Append(r); err != nil {
+			t.Fatalf("Append() error: %v", err)
+		}
+	}
+
+	// A closed segment is deleted
+	if err := s.RemoveSegments([]int{1}); err != nil {
+		t.Fatalf("RemoveSegments([1]) error: %v", err)
+	}
+	ids, err := listSegments(dir)
+	if err != nil {
+		t.Fatalf("listSegments() error: %v", err)
+	}
+
+	if want := []int{2, 3}; !slices.Equal(ids, want) {
+		t.Errorf("segments = %v, want %v", ids, want)
+	}
+
+	// Removing it again is fine, so an interrupted merge can be retried
+	if err := s.RemoveSegments([]int{1}); err != nil {
+		t.Errorf("RemoveSegments([1]) a second time error: %v", err)
+	}
+
+	// Active segment is refused and stays on disk
+	if err := s.RemoveSegments([]int{3}); err == nil {
+		t.Error("RemoveSegments([3]) removed the active segment, want an error")
+	}
+
+	if _, err := os.Stat(segmentPath(dir, 3)); err != nil {
+		t.Errorf("active segment is gone: %v", err)
+	}
+}
