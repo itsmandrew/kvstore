@@ -3,6 +3,7 @@ package store_test
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -130,4 +131,52 @@ func TestSegmentStoreMergeShrinksTheLog(t *testing.T) {
 			t.Errorf("Get(%q) = %q, %v; want %q", k, got, err, "v-29")
 		}
 	}
+}
+
+func TestMergeCopiesLiveRecordsIntoTheNewestClosedSegment(t *testing.T) {
+	dir := t.TempDir()
+	s, err := store.OpenSegmentStore(dir, wal.WithMaxSegmentSize(100))
+	if err != nil {
+		t.Fatalf("OpenSegmentStore() error: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	// 10 puts of 21 bytes: seg 1 and 2 fill up, seg 3 is active
+	for i := 0; i < 10; i++ {
+		key := fmt.Sprintf("k%d", i)
+		if err := s.Put([]byte(key), []byte(fmt.Sprintf("v%d", i))); err != nil {
+			t.Fatalf("Put() error: %v", err)
+		}
+	}
+
+	// Overwrite k0, its old record in segment 1 is now dead, the new one is in seg 3
+	if err := s.Put([]byte("k0"), []byte("w0")); err != nil {
+		t.Fatalf("Put() error: %v", err)
+	}
+
+	if err := s.Merge(); err != nil {
+		t.Fatalf("Merge() error: %v", err)
+	}
+
+	// Segment 2 now holds the 9 live records from segements 1 and 2
+	info, err := os.Stat(filepath.Join(dir, "000002.log"))
+	if err != nil {
+		t.Fatalf("Stat() error: %v", err)
+	}
+	if want := int64(9 * 21); info.Size() != want {
+		t.Errorf("segment 2 is %d bytes after the merge, want %d", info.Size(), want)
+	}
+
+	// Every key still returns its latest value
+	for i := 0; i < 10; i++ {
+		key, want := fmt.Sprintf("k%d", i), fmt.Sprintf("v%d", i)
+		if i == 0 {
+			want = "w0"
+		}
+		got, err := s.Get([]byte(key))
+		if err != nil || string(got) != want {
+			t.Errorf("Get(%q) = %q, %v; want %q", key, got, err, want)
+		}
+	}
+
 }

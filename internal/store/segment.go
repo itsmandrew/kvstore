@@ -71,6 +71,46 @@ func (s *SegmentStore) Get(key []byte) ([]byte, error) {
 }
 
 func (s *SegmentStore) Merge() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	closed, err := s.w.ClosedSegments()
+	if err != nil || len(closed) == 0 {
+		return err
+	}
+
+	target := closed[len(closed)-1] // Clean file replaces the newest closed segment
+
+	m, err := s.w.BeginMerge(target)
+	if err != nil {
+		return err
+	}
+
+	// Copy every live record that lives in a closed segment
+	moved := make(map[string]wal.Location)
+	for key, loc := range s.index {
+		if loc.FileID > target {
+			continue // Active segment
+		}
+		rec, err := s.w.Read(loc)
+		if err != nil {
+			return err // TODO: Abort the merge writer
+		}
+
+		newLoc, err := m.Append(rec)
+		if err != nil {
+			return err // TODO: Abort
+		}
+		moved[key] = newLoc
+	}
+	if err := m.Commit(); err != nil {
+		return err
+	}
+
+	for key, loc := range moved {
+		s.index[key] = loc
+	}
+
 	return nil
 }
 
