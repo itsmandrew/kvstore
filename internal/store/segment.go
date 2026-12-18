@@ -111,7 +111,7 @@ func (s *SegmentStore) Merge() error {
 		s.index[key] = loc
 	}
 
-	return nil
+	return s.w.RemoveSegments(closed[:len(closed)-1])
 }
 
 func (s *SegmentStore) Delete(key []byte) error {

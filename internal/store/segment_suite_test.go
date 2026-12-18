@@ -92,7 +92,6 @@ func TestSegmentStoreReopen(t *testing.T) {
 }
 
 func TestSegmentStoreMergeShrinksTheLog(t *testing.T) {
-	t.Skip("Merge is not implemented yet") // remove once SegmentStore.Merge works
 
 	dir := t.TempDir()
 	s, err := store.OpenSegmentStore(dir, wal.WithMaxSegmentSize(100))
