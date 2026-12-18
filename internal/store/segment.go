@@ -86,6 +86,29 @@ func (s *SegmentStore) Merge() error {
 		return err
 	}
 
+	// Find the keys deleted in the closed segments. The clean file keeps a tombstone
+	// for each on that is still deleted, so a stale put left on disk by a crash is cancelled again on replay
+	tombstones := make(map[string]struct{})
+	_, err = s.w.ReplayWithLocation(func(loc wal.Location, r record.Record) error {
+		if loc.FileID <= target && r.Type == record.TypeDelete {
+			tombstones[string(r.Key)] = struct{}{}
+		}
+		return nil
+	})
+
+	if err != nil {
+		return err // TODO: Abort
+	}
+
+	for key := range tombstones {
+		if _, live := s.index[key]; live {
+			continue // Put again later, the live record covers it
+		}
+		if _, err := m.Append(record.Record{Type: record.TypeDelete, Key: []byte(key)}); err != nil {
+			return err // TODO: Abort
+		}
+	}
+
 	// Copy every live record that lives in a closed segment
 	moved := make(map[string]wal.Location)
 	for key, loc := range s.index {

@@ -179,3 +179,71 @@ func TestMergeCopiesLiveRecordsIntoTheNewestClosedSegment(t *testing.T) {
 	}
 
 }
+
+func TestMergeCrashBeforeDeletingOldSegments(t *testing.T) {
+	dir := t.TempDir()
+	open := func() *store.SegmentStore {
+		s, err := store.OpenSegmentStore(dir, wal.WithMaxSegmentSize(100))
+		if err != nil {
+			t.Fatalf("OpenSegmentStore() error: %v", err)
+		}
+		return s
+	}
+
+	s := open()
+
+	put := func(k, v string) {
+		if err := s.Put([]byte(k), []byte(v)); err != nil {
+			t.Fatalf("Put(%q) error: %v", k, err)
+		}
+	}
+
+	// fill adds filler puts until the log has "until" segments
+	fill := func(prefix string, until int) {
+		for i := 0; countSegments(t, dir) < until; i++ {
+			put(fmt.Sprintf("%s%d", prefix, i), "x")
+		}
+	}
+
+	put("b", "1") // segment 1
+	fill("x", 2)  // fills segment 1, then segment 2 starts
+
+	if err := s.Delete([]byte("b")); err != nil {
+		t.Fatalf("Delete() error: %v", err)
+	}
+
+	fill("y", 3)     // fills segment 2, then segment 3
+	put("keep", "1") // segment 3, the active one
+
+	segment1 := filepath.Join(dir, "000001.log")
+	saved, err := os.ReadFile(segment1)
+	if err != nil {
+		t.Fatalf("ReadFile() error: %v", err)
+	}
+
+	if err := s.Merge(); err != nil {
+		t.Fatalf("Merge() error: %v", err)
+	}
+
+	// Crash before old segments were deleted would have left segment 1 on disk
+	// to the clean file. Put it back.
+
+	if err := os.WriteFile(segment1, saved, 0o644); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+
+	s = open()
+	t.Cleanup(func() { _ = s.Close() })
+
+	if got, err := s.Get([]byte("b")); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("deleted key b came back: Get(b) = %q, %v", got, err)
+	}
+
+	if got, err := s.Get([]byte("keep")); err != nil || string(got) != "1" {
+		t.Errorf("Get(keep) = %q, %v; want %q", got, err, "1")
+	}
+}
