@@ -363,6 +363,16 @@ func (s *SegmentedWAL) RemoveSegments(ids []int) error {
 	return syncDir(s.dir)
 }
 
+// Abort throws away the unfinished merge and deletes its temp file.
+func (m *MergeWriter) Abort() error {
+	tmp := segmentPath(m.dir, m.id) + ".tmp"
+	err := os.Remove(tmp)
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	return errors.Join(m.f.Close(), err)
+}
+
 // segmentPath returns the path of segment id, e.g. dir/000001.log
 func segmentPath(dir string, id int) string {
 	return filepath.Join(dir, fmt.Sprintf("%06d.log", id))

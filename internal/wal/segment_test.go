@@ -605,3 +605,59 @@ func TestRemoveSegmentsDeletesClosedOnes(t *testing.T) {
 		t.Errorf("active segment is gone: %v", err)
 	}
 }
+
+func TestMergeWriterAbortRemovesTheTempFile(t *testing.T) {
+	dir := t.TempDir()
+
+	// 21-byte records, rotating at 100 bytes: seg 1 & 2 are full, 3 is active
+	s, err := OpenDir(dir, WithMaxSegmentSize(100))
+	if err != nil {
+		t.Errorf("OpenDir() error: %v", err)
+	}
+
+	t.Cleanup(func() { _ = s.Close() })
+
+	for i := 0; i < 12; i++ {
+		r := record.Record{
+			Type:  record.TypePut,
+			Key:   []byte(fmt.Sprintf("k%d", i)),
+			Value: []byte(fmt.Sprintf("v%d", i)),
+		}
+		if _, err := s.Append(r); err != nil {
+			t.Fatalf("Append() error: %v", err)
+		}
+	}
+
+	m, err := s.BeginMerge(2)
+	if err != nil {
+		t.Fatalf("BeginMerge() error: %v", err)
+	}
+
+	if _, err := m.Append(record.Record{Type: record.TypePut, Key: []byte("m0"), Value: []byte("w0")}); err != nil {
+		t.Fatalf("merge Append() error: %v", err)
+	}
+
+	if err := m.Abort(); err != nil {
+		t.Fatalf("Abort() error: %v", err)
+	}
+
+	// Scratch file is gone, segment 2 is exactly as it was
+	if _, err := os.Stat(segmentPath(dir, 2) + ".tmp"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("temp file still there after Abort: %v", err)
+	}
+
+	if info, err := os.Stat(segmentPath(dir, 2)); err != nil {
+		t.Errorf("segment 2 changed by an aborted merge: %v, %v", info, err)
+	}
+
+	// New merge can start afterwards
+	m2, err := s.BeginMerge(2)
+	if err != nil {
+		t.Fatalf("BeginMerge() after Abort error: %v", err)
+	}
+
+	if err := m2.Abort(); err != nil {
+		t.Errorf("second Abort() error: %v", err)
+	}
+
+}
