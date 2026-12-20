@@ -185,7 +185,9 @@ the same data
 - We track logBytes and liveBytes in our DurableStore. It compacts when the log is big enough and the garbage share is over the ratio. It's off by default.
 
 6. Blocking (the measurement test)
-- Numbers: "Compact took __ ms; the slowest Get waited __ ms"
+- Numbers (100,000 keys, 100-byte values, SyncNever, 3 runs on an Apple M4 Pro): Compact took 157, 165 and 190 ms. The slowest Get waited 157, 165 and 190 ms, within a few microseconds of the Compact time every run.
+- What it means: a Get that arrives when Compact starts waits for the whole Compact. Readers are fully blocked, not slowed down.
+- Caveat: SyncNever hides the cost of the fsyncs, so a real Compact with the default policy would block for longer.
 - Why: Compact holds the write lock the whole time.
 
 7. Why deletes can be dropped here
