@@ -661,3 +661,41 @@ func TestMergeWriterAbortRemovesTheTempFile(t *testing.T) {
 	}
 
 }
+
+func TestBeginMergeRefusesSegmentsThatAreNotClosed(t *testing.T) {
+	dir := t.TempDir()
+	// 21-byte records, rotating at 100 bytes: segments 1 and 2 are full, 3 is active
+	s, err := OpenDir(dir, WithMaxSegmentSize(100))
+	if err != nil {
+		t.Fatalf("OpenDir() error: %v", err)
+	}
+
+	t.Cleanup(func() { _ = s.Close() })
+	for i := 0; i < 12; i++ {
+		r := record.Record{
+			Type:  record.TypePut,
+			Key:   []byte(fmt.Sprintf("k%d", i)),
+			Value: []byte(fmt.Sprintf("v%d", i)),
+		}
+		if _, err := s.Append(r); err != nil {
+			t.Fatalf("Append() error: %v", err)
+		}
+	}
+	// 0 is not a real ID, 3 is the active segment, 4 doesn't exist yet
+	for _, id := range []int{0, 3, 4} {
+		if m, err := s.BeginMerge(id); err == nil {
+			_ = m.Abort()
+			t.Errorf("BeginMerge(%d) succeeded, want an error", id)
+		}
+	}
+
+	// Refused merge must not leave a scratch file behind
+	tmps, err := filepath.Glob(filepath.Join(dir, "*.tmp"))
+	if err != nil {
+		t.Fatalf("Glob() error: %v", err)
+	}
+
+	if len(tmps) != 0 {
+		t.Errorf("refused merges left temp files: %v", err)
+	}
+}

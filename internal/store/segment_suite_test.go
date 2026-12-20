@@ -289,3 +289,62 @@ func TestFailedMergeLeavesNoTempFile(t *testing.T) {
 		t.Errorf("Get(k5) = %q, %v; want %q", got, err, "v5")
 	}
 }
+
+func TestLeftoverTempFileIsIgnored(t *testing.T) {
+	dir := t.TempDir()
+	open := func() *store.SegmentStore {
+		s, err := store.OpenSegmentStore(dir, wal.WithMaxSegmentSize(100))
+
+		if err != nil {
+			t.Fatalf("OpenSegmentStore() error: %v", err)
+		}
+		return s
+	}
+
+	s := open()
+	for i := 0; i < 10; i++ {
+		if err := s.Put([]byte(fmt.Sprintf("k%d", i)), []byte(fmt.Sprintf("v%d", i))); err != nil {
+			t.Fatalf("Put() error: %v", err)
+		}
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+
+	// Crash in the middle of a merge leaves a half-written scratch file
+	if err := os.WriteFile(filepath.Join(dir, "000002.log.tmp"), []byte("junk"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+
+	s = open()
+	t.Cleanup(func() { _ = s.Close() })
+
+	check := func(when string) {
+		for i := 0; i < 10; i++ {
+			want := fmt.Sprintf("v%d", i)
+			got, err := s.Get([]byte(fmt.Sprintf("k%d", i)))
+			if err != nil || string(got) != want {
+				t.Errorf("%s: Get(k%d) = %q, %v; want %q", when, i, got, err, want)
+			}
+		}
+	}
+
+	check("after reopening with a junk file")
+
+	// Next merge overwrites the junk and finishes normally
+	if err := s.Merge(); err != nil {
+		t.Fatalf("Merge() error: %v", err)
+	}
+
+	check("after the merge")
+
+	tmps, err := filepath.Glob(filepath.Join(dir, "*.tmp"))
+	if err != nil {
+		t.Fatalf("Glob() error: %v", err)
+	}
+
+	if len(tmps) != 0 {
+		t.Errorf("temp files left after the merge: %v", tmps)
+	}
+}
