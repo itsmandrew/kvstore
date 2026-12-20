@@ -97,7 +97,7 @@ func (s *SegmentStore) Merge() error {
 	})
 
 	if err != nil {
-		return err // TODO: Abort
+		return errors.Join(err, m.Abort())
 	}
 
 	for key := range tombstones {
@@ -105,7 +105,7 @@ func (s *SegmentStore) Merge() error {
 			continue // Put again later, the live record covers it
 		}
 		if _, err := m.Append(record.Record{Type: record.TypeDelete, Key: []byte(key)}); err != nil {
-			return err // TODO: Abort
+			return errors.Join(err, m.Abort())
 		}
 	}
 
@@ -117,12 +117,12 @@ func (s *SegmentStore) Merge() error {
 		}
 		rec, err := s.w.Read(loc)
 		if err != nil {
-			return err // TODO: Abort the merge writer
+			return errors.Join(err, m.Abort())
 		}
 
 		newLoc, err := m.Append(rec)
 		if err != nil {
-			return err // TODO: Abort
+			return errors.Join(err, m.Abort())
 		}
 		moved[key] = newLoc
 	}

@@ -247,3 +247,45 @@ func TestMergeCrashBeforeDeletingOldSegments(t *testing.T) {
 		t.Errorf("Get(keep) = %q, %v; want %q", got, err, "1")
 	}
 }
+
+func TestFailedMergeLeavesNoTempFile(t *testing.T) {
+	dir := t.TempDir()
+	s, err := store.OpenSegmentStore(dir, wal.WithMaxSegmentSize(100))
+	if err != nil {
+		t.Fatalf("OpenSegmentStore() error: %v", err)
+	}
+
+	t.Cleanup(func() { _ = s.Close() })
+
+	// 10 puts of 21 bytes: k0-k4 in segment 1, k5-k9 in segment2, seg3 is active
+	for i := 0; i < 10; i++ {
+		if err := s.Put([]byte(fmt.Sprintf("k%d", i)), []byte(fmt.Sprintf("v%d", i))); err != nil {
+			t.Fatalf("Put() error: %v", err)
+		}
+	}
+
+	// Break the merge: segment 1 holds live records, and now it can't be read
+	if err := os.Remove(filepath.Join(dir, "000001.log")); err != nil {
+		t.Fatalf("Remove() error: %v", err)
+	}
+
+	if err := s.Merge(); err == nil {
+		t.Fatal("Merge() succeeded, want an error")
+	}
+
+	// Failed merge must clean up after itself
+	tmps, err := filepath.Glob(filepath.Join(dir, "*.tmp"))
+	if err != nil {
+		t.Fatalf("Glob() error: %v", err)
+	}
+
+	if len(tmps) != 0 {
+		t.Errorf("failed merge left temp files behind: %v", tmps)
+	}
+
+	// And the index is untouched: keys in the intact segments still work
+	got, err := s.Get([]byte("k5"))
+	if err != nil || string(got) != "v5" {
+		t.Errorf("Get(k5) = %q, %v; want %q", got, err, "v5")
+	}
+}
