@@ -149,6 +149,27 @@ func (s *SegmentStore) Delete(key []byte) error {
 	return nil
 }
 
+// Apply writes every op in b to the log, then updates the index
+func (s *SegmentStore) Apply(b *Batch) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, r := range b.ops {
+		loc, err := s.w.Append(r)
+		if err != nil {
+			return err
+		}
+
+		switch r.Type {
+		case record.TypePut:
+			s.index[string(r.Key)] = loc
+		case record.TypeDelete:
+			delete(s.index, string(r.Key))
+		}
+	}
+	return nil
+}
+
 func (s *SegmentStore) Close() error {
 	return s.w.Close()
 }
