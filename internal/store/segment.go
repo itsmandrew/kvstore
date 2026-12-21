@@ -21,18 +21,48 @@ func OpenSegmentStore(dir string, opts ...wal.SegmentOption) (*SegmentStore, err
 	if err != nil {
 		return nil, err
 	}
+	type pending struct {
+		loc wal.Location
+		rec record.Record
+	}
+
 	index := make(map[string]wal.Location)
-	end, err := w.ReplayWithLocation(func(loc wal.Location, r record.Record) error {
+	apply := func(loc wal.Location, r record.Record) {
 		switch r.Type {
 		case record.TypePut:
 			index[string(r.Key)] = loc
 		case record.TypeDelete:
 			delete(index, string(r.Key))
 		}
+	}
+
+	var (
+		inBatch bool
+		begin   wal.Location // where the open batch started
+		held    []pending    // batch records, applied only once Commit is seen
+	)
+
+	end, err := w.ReplayWithLocation(func(loc wal.Location, r record.Record) error {
+		switch {
+		case r.Type == record.TypeBatchBegin:
+			inBatch, begin, held = true, loc, nil
+		case r.Type == record.TypeBatchCommit:
+			for _, p := range held {
+				apply(p.loc, p.rec)
+			}
+			inBatch, held = false, nil
+		case inBatch:
+			held = append(held, pending{loc, r})
+		default:
+			apply(loc, r)
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, errors.Join(err, w.Close())
+	}
+	if inBatch {
+		end = begin.Offset // the log ended mid-batch, so cut back to its Begin
 	}
 	if err := w.Truncate(end); err != nil {
 		return nil, errors.Join(err, w.Close())
@@ -151,18 +181,34 @@ func (s *SegmentStore) Delete(key []byte) error {
 
 // Apply writes every op in b to the log, then updates the index
 func (s *SegmentStore) Apply(b *Batch) error {
+	if len(b.ops) == 0 {
+		return nil
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for _, r := range b.ops {
+	if _, err := s.w.Append(record.Record{Type: record.TypeBatchBegin}); err != nil {
+		return err
+	}
+
+	locs := make([]wal.Location, len(b.ops))
+	for i, r := range b.ops {
 		loc, err := s.w.Append(r)
 		if err != nil {
 			return err
 		}
+		locs[i] = loc
+	}
 
+	if _, err := s.w.Append(record.Record{Type: record.TypeBatchCommit}); err != nil {
+		return err
+	}
+
+	for i, r := range b.ops {
 		switch r.Type {
 		case record.TypePut:
-			s.index[string(r.Key)] = loc
+			s.index[string(r.Key)] = locs[i]
 		case record.TypeDelete:
 			delete(s.index, string(r.Key))
 		}

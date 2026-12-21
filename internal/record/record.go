@@ -11,6 +11,12 @@ const (
 
 	// TypeDelete removes a key. Its value is empty.
 	TypeDelete Type = 2
+
+	// TypeBatchCommit follows.
+	TypeBatchBegin Type = 3
+
+	// TypeBatchCommit ends a batch. Records now count.
+	TypeBatchCommit Type = 4
 )
 
 // Record is one operation in the log
