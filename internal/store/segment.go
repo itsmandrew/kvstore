@@ -58,15 +58,21 @@ func OpenSegmentStore(dir string, opts ...wal.SegmentOption) (*SegmentStore, err
 		}
 		return nil
 	})
+
 	if err != nil {
 		return nil, errors.Join(err, w.Close())
 	}
+
 	if inBatch {
-		end = begin.Offset // the log ended mid-batch, so cut back to its Begin
+		err = w.TruncateAt(begin.FileID, begin.Offset) // Drop the batch, even across segments
+	} else {
+		err = w.Truncate(end)
 	}
-	if err := w.Truncate(end); err != nil {
+
+	if err != nil {
 		return nil, errors.Join(err, w.Close())
 	}
+
 	return &SegmentStore{w: w, index: index}, nil
 }
 

@@ -267,6 +267,41 @@ func (s *SegmentedWAL) Truncate(size int64) error {
 	return nil
 }
 
+// TruncateAt cuts the log back to offset inside segment id. Every newer segment is
+// deleted, and segment id becomes the active one.
+func (s *SegmentedWAL) TruncateAt(id int, offset int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	ids, err := listSegments(s.dir)
+	if err != nil {
+		return err
+	}
+
+	// Newest first, so a crash partway leaves a clean prefix of the log.
+	for i := len(ids) - 1; i >= 0 && ids[i] > id; i-- {
+		if err := os.Remove(segmentPath(s.dir, ids[i])); err != nil {
+			return err
+		}
+	}
+
+	if s.id != id {
+		if err := s.f.Close(); err != nil {
+			return err
+		}
+		f, err := os.OpenFile(segmentPath(s.dir, id), os.O_APPEND|os.O_RDWR, 0o644)
+		if err != nil {
+			return err
+		}
+		s.f, s.id = f, id
+	}
+	if err := s.f.Truncate(offset); err != nil {
+		return err
+	}
+	s.size = offset
+	return syncDir(s.dir)
+}
+
 // Close closes the active segment.
 func (s *SegmentedWAL) Close() error {
 	if s.stop != nil {

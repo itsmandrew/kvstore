@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/itsmandrew/kvstore/internal/record"
@@ -143,5 +144,72 @@ func TestBatchFailedApplyDoesNotLoseLaterPut(t *testing.T) {
 
 	if _, err := s.Get([]byte("a")); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("Get(a) after reopen error = %v, want %v", err, store.ErrNotFound)
+	}
+}
+
+func TestTornBatchAcrossRotationIsDropped(t *testing.T) {
+	dir := t.TempDir()
+	opts := []wal.SegmentOption{
+		wal.WithSegmentSyncPolicy(wal.SyncNever),
+		wal.WithMaxSegmentSize(100),
+	}
+
+	// Write a torn batch straight into the log: Begin and ops, no Commit
+	// with sements small enough that the log rotates mid-batch
+
+	w, err := wal.OpenDir(dir, opts...)
+	if err != nil {
+		t.Fatalf("OpenDir() error: %v", err)
+	}
+
+	app := func(r record.Record) {
+		t.Helper()
+		if _, err := w.Append(r); err != nil {
+			t.Fatalf("Append() error: %v", err)
+		}
+	}
+	app(record.Record{Type: record.TypePut, Key: []byte("keep"), Value: []byte("v1")})
+	app(record.Record{Type: record.TypeBatchBegin})
+
+	for i := range 10 {
+		app(record.Record{Type: record.TypePut,
+			Key: fmt.Appendf(nil, "k%d", i), Value: make([]byte, 20)})
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+	if n := countSegments(t, dir); n < 3 {
+		t.Fatalf("segments = %d, want the batch to span several", n)
+	}
+
+	s, err := store.OpenSegmentStore(dir, opts...)
+	if err != nil {
+		t.Fatalf("OpenSegmentStore() error: %v", err)
+	}
+
+	if got, err := s.Get([]byte("keep")); err != nil || string(got) != "v1" {
+		t.Errorf("Get(keep) = %q, %v; want %q", got, err, "v1")
+	}
+
+	for i := range 10 {
+		if _, err := s.Get(fmt.Appendf(nil, "k%d", i)); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("Get(k%d) error = %v, want %v", i, err, store.ErrNotFound)
+		}
+	}
+
+	if err := s.Put([]byte("later"), []byte("x")); err != nil {
+		t.Fatalf("Put() error: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+
+	s, err = store.OpenSegmentStore(dir, opts...)
+	if err != nil {
+		t.Fatalf("reopen error: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if got, err := s.Get([]byte("later")); err != nil || string(got) != "x" {
+		t.Errorf("Get(later) after reopen = %q, %v; want %q", got, err, "x")
 	}
 }
