@@ -26,6 +26,7 @@ type SegmentedWAL struct {
 	stop     chan struct{}
 	mu       sync.Mutex // guards f and err
 	err      error      // First write, sync or rotate failure, never cleared
+	onSync   func()     // test seam: called just before fsync of the active segment
 }
 
 // Location says where a record lives on disk.
@@ -74,6 +75,12 @@ func WithSegmentSyncInterval(d time.Duration) SegmentOption {
 	return func(s *SegmentedWAL) {
 		s.policy = syncInterval
 		s.interval = d
+	}
+}
+
+func WithSegmentSyncHook(fn func()) SegmentOption {
+	return func(s *SegmentedWAL) {
+		s.onSync = fn
 	}
 }
 
@@ -144,6 +151,10 @@ func (s *SegmentedWAL) Sync() error {
 
 	if s.err != nil {
 		return s.err
+	}
+
+	if s.onSync != nil {
+		s.onSync()
 	}
 
 	if err := s.f.Sync(); err != nil {
@@ -488,6 +499,10 @@ func (s *SegmentedWAL) append(r record.Record, syncNow bool) (Location, error) {
 	s.size += int64(n)
 
 	if syncNow {
+		if s.onSync != nil {
+			s.onSync()
+		}
+
 		if err := s.f.Sync(); err != nil {
 			s.err = err
 			return Location{}, err
