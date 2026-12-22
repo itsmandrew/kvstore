@@ -127,46 +127,31 @@ func OpenDir(dir string, opts ...SegmentOption) (*SegmentedWAL, error) {
 	return s, nil
 }
 
-// Append adds a record to the active segment.
+// Append adds a record to the active segment and syncs it if the policy says so.
 func (s *SegmentedWAL) Append(r record.Record) (Location, error) {
+	return s.append(r, s.policy == SyncAlways)
+}
+
+// AppendNoSync adds a record without an fsync. Call Sync to make it durable.
+func (s *SegmentedWAL) AppendNoSync(r record.Record) (Location, error) {
+	return s.append(r, false)
+}
+
+// Sync flushes the active segment to disk.
+func (s *SegmentedWAL) Sync() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.err != nil {
-		return Location{}, s.err
+		return s.err
 	}
 
-	if len(r.Key)+len(r.Value) > record.MaxRecordSize {
-		return Location{}, record.ErrTooLarge
-	}
-
-	data := record.Encode(r)
-
-	// Where this record will land, read before rotate changes id and size
-	loc := Location{FileID: s.id, Offset: s.size, Size: len(data)}
-
-	n, err := s.f.Write(data)
-	if err != nil {
+	if err := s.f.Sync(); err != nil {
 		s.err = err
-		return Location{}, err
-	}
-	s.size += int64(n)
-
-	if s.policy == SyncAlways {
-		if err := s.f.Sync(); err != nil {
-			s.err = err
-			return Location{}, err
-		}
+		return err
 	}
 
-	if s.maxSize > 0 && s.size >= s.maxSize {
-		if err := s.rotate(); err != nil {
-			s.err = err
-			return Location{}, err
-		}
-	}
-
-	return loc, nil
+	return nil
 }
 
 // Replay calls fn for every record in every segment, oldest first.
@@ -475,4 +460,46 @@ func (s *SegmentedWAL) startSyncLoop() {
 			}
 		}
 	}()
+}
+
+// append adds a record to the active segment.
+func (s *SegmentedWAL) append(r record.Record, syncNow bool) (Location, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.err != nil {
+		return Location{}, s.err
+	}
+
+	if len(r.Key)+len(r.Value) > record.MaxRecordSize {
+		return Location{}, record.ErrTooLarge
+	}
+
+	data := record.Encode(r)
+
+	// Where this record will land, read before rotate changes id and size
+	loc := Location{FileID: s.id, Offset: s.size, Size: len(data)}
+
+	n, err := s.f.Write(data)
+	if err != nil {
+		s.err = err
+		return Location{}, err
+	}
+	s.size += int64(n)
+
+	if syncNow {
+		if err := s.f.Sync(); err != nil {
+			s.err = err
+			return Location{}, err
+		}
+	}
+
+	if s.maxSize > 0 && s.size >= s.maxSize {
+		if err := s.rotate(); err != nil {
+			s.err = err
+			return Location{}, err
+		}
+	}
+
+	return loc, nil
 }

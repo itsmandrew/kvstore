@@ -699,3 +699,29 @@ func TestBeginMergeRefusesSegmentsThatAreNotClosed(t *testing.T) {
 		t.Errorf("refused merges left temp files: %v", err)
 	}
 }
+
+func TestAppendNoSyncDefersTheSyncToSync(t *testing.T) {
+	f := &fakeFile{}
+	s := &SegmentedWAL{f: f}
+
+	r := record.Record{Type: record.TypePut, Key: []byte("a")}
+	for range 3 {
+		if _, err := s.AppendNoSync(r); err != nil {
+			t.Fatalf("AppendNoSync() error: %v", err)
+		}
+	}
+
+	want := []string{"write", "write", "write"}
+	if !slices.Equal(f.calls, want) {
+		t.Fatalf("calls after 3 appends = %v, want %v", f.calls, want)
+	}
+
+	if err := s.Sync(); err != nil {
+		t.Fatalf("Sync() error: %v", err)
+	}
+
+	want = append(want, "sync")
+	if !slices.Equal(f.calls, want) {
+		t.Fatalf("calls after Sync = %v, want %v", f.calls, want)
+	}
+}
