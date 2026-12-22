@@ -3,6 +3,8 @@ package store_test
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/itsmandrew/kvstore/internal/record"
@@ -211,5 +213,82 @@ func TestTornBatchAcrossRotationIsDropped(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 	if got, err := s.Get([]byte("later")); err != nil || string(got) != "x" {
 		t.Errorf("Get(later) after reopen = %q, %v; want %q", got, err, "x")
+	}
+}
+
+func BatchCrashAtEveryOffset(t *testing.T) {
+	recs := []record.Record{
+		{Type: record.TypePut, Key: []byte("base"), Value: []byte("0")},
+		{Type: record.TypeBatchBegin},
+		{Type: record.TypePut, Key: []byte("a"), Value: []byte("1")},
+		{Type: record.TypePut, Key: []byte("b"), Value: []byte("2")},
+		{Type: record.TypeDelete, Key: []byte("base")},
+		{Type: record.TypeBatchCommit},
+	}
+
+	var log []byte
+	var ends []int
+
+	for _, r := range recs {
+		log = append(log, record.Encode(r)...)
+		ends = append(ends, len(log))
+	}
+
+	baseEnd, commitEnd := ends[0], ends[len(ends)-1]
+	for cut := 0; cut <= len(log); cut++ {
+		t.Run(fmt.Sprintf("cut=%d", cut), func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "000001.log"), log[:cut], 0o644); err != nil {
+				t.Fatalf("WriteFile() error: %v", err)
+			}
+			var want map[string]string
+			switch {
+			case cut >= commitEnd: // Whole batch survived
+				want = map[string]string{"a": "1", "b": "2"}
+			case cut >= baseEnd:
+				want = map[string]string{"base": "0"}
+			default:
+				want = map[string]string{}
+			}
+
+			check := func(s *store.SegmentStore, when string) {
+				t.Helper()
+				for _, k := range []string{"base", "a", "b", "z"} {
+					got, err := s.Get([]byte(k))
+					w, ok := want[k]
+					switch {
+					case ok && (err != nil || string(got) != w):
+						t.Errorf("%s: Get(%q) = %q, %v; want %q", when, k, got, err, w)
+					case !ok && !errors.Is(err, store.ErrNotFound):
+						t.Errorf("%s: Get(%q) = %q, %v; want ErrNotFound", when, k, got, err)
+					}
+				}
+			}
+			open := func() *store.SegmentStore {
+				s, err := store.OpenSegmentStore(dir, wal.WithSegmentSyncPolicy(wal.SyncNever))
+				if err != nil {
+					t.Fatalf("OpenSegmentStore() error: %v", err)
+				}
+				return s
+			}
+
+			s := open()
+			check(s, "after crash")
+
+			// Write after recovery must survive a reopen too.
+			if err := s.Put([]byte("z"), []byte("9")); err != nil {
+				t.Fatalf("Put() error: %v", err)
+			}
+
+			want["z"] = "9"
+			if err := s.Close(); err != nil {
+				t.Fatalf("Close() error: %v", err)
+			}
+
+			s = open()
+			t.Cleanup(func() { _ = s.Close() })
+
+			check(s, "after reopen")
+		})
 	}
 }
