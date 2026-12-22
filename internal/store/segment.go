@@ -185,6 +185,12 @@ func (s *SegmentStore) Apply(b *Batch) error {
 		return nil
 	}
 
+	for _, r := range b.ops {
+		if len(r.Key)+len(r.Value) > record.MaxRecordSize {
+			return record.ErrTooLarge
+		}
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

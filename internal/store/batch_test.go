@@ -103,3 +103,45 @@ func TestBatchFailedApplyAppliesNothing(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 	check(s, "after reopen")
 }
+
+func TestBatchFailedApplyDoesNotLoseLaterPut(t *testing.T) {
+	dir := t.TempDir()
+	open := func() *store.SegmentStore {
+		s, err := store.OpenSegmentStore(dir, wal.WithSegmentSyncPolicy(wal.SyncNever))
+
+		if err != nil {
+			t.Fatalf("OpenSegmentStore() error: %v", err)
+		}
+
+		return s
+	}
+
+	s := open()
+	b := store.NewBatch()
+	b.Put([]byte("a"), []byte("1"))
+	b.Put([]byte("big"), make([]byte, record.MaxRecordSize+1)) // Fails in Append
+
+	if err := s.Apply(b); !errors.Is(err, record.ErrTooLarge) {
+		t.Fatalf("Apply() error = %v, want %v", err, record.ErrTooLarge)
+	}
+
+	// Normal write after failed batch must be durable.
+	if err := s.Put([]byte("later"), []byte("x")); err != nil {
+		t.Fatalf("Put() error: %v", err)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+
+	s = open()
+	t.Cleanup(func() { _ = s.Close() })
+
+	if got, err := s.Get([]byte("later")); err != nil || string(got) != "x" {
+		t.Errorf("Get(later) after reopen = %q, %v; want %q", got, err, "x")
+	}
+
+	if _, err := s.Get([]byte("a")); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Get(a) after reopen error = %v, want %v", err, store.ErrNotFound)
+	}
+}
