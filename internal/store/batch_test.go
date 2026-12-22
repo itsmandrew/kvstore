@@ -216,7 +216,7 @@ func TestTornBatchAcrossRotationIsDropped(t *testing.T) {
 	}
 }
 
-func BatchCrashAtEveryOffset(t *testing.T) {
+func TestBatchCrashAtEveryOffset(t *testing.T) {
 	recs := []record.Record{
 		{Type: record.TypePut, Key: []byte("base"), Value: []byte("0")},
 		{Type: record.TypeBatchBegin},
