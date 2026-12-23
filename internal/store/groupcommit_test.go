@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/itsmandrew/kvstore/internal/record"
 	"github.com/itsmandrew/kvstore/internal/store"
 	"github.com/itsmandrew/kvstore/internal/wal"
 )
@@ -254,4 +256,100 @@ func TestConcurrentAppliesShareFsyncs(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	check(s, "after reopen")
+}
+
+func TestBatchesStayContiguousInTheLog(t *testing.T) {
+	dir := t.TempDir()
+	s, err := store.OpenSegmentStore(dir, wal.WithSegmentSyncHook(func() { time.Sleep(2 * time.Millisecond) }))
+
+	if err != nil {
+		t.Fatalf("OpenSegmentStore() error: %v", err)
+	}
+
+	const n = 64
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(2)
+		go func() { // Batch of 3 ops, keys "b<i>-<j>"
+			defer wg.Done()
+			b := store.NewBatch()
+			for j := range 3 {
+				b.Put(fmt.Appendf(nil, "b%d-%d", i, j), []byte("v"))
+			}
+			if err := s.Apply(b); err != nil {
+				t.Errorf("Apply() error: %v", err)
+			}
+		}()
+
+		go func() {
+			defer wg.Done()
+			if err := s.Put(fmt.Appendf(nil, "p%d", i), []byte("v")); err != nil {
+				t.Errorf("Put() error: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+
+	// Read the raw log and walk it as a small state machine.
+	w, err := wal.OpenDir(dir, wal.WithSegmentSyncPolicy(wal.SyncNever))
+	if err != nil {
+		t.Fatalf("OpenDir() error: %v", err)
+	}
+
+	t.Cleanup(func() { _ = w.Close() })
+
+	var (
+		inBatch        bool
+		owner          string // key prefix of the batch we are inside, e.g. "b7"
+		batches, puts  int
+		opsInThisBatch int
+	)
+
+	_, err = w.Replay(func(r record.Record) error {
+		switch r.Type {
+		case record.TypeBatchBegin:
+			if inBatch {
+				t.Errorf("Begin inside an open batch (owner %s)", owner)
+			}
+			inBatch, owner, opsInThisBatch = true, "", 0
+		case record.TypeBatchCommit:
+			if !inBatch {
+				t.Errorf("Commit with no open batch")
+			}
+			if opsInThisBatch != 3 {
+				t.Errorf("batch %s has %d ops, want 3", owner, opsInThisBatch)
+			}
+			inBatch = false
+			batches++
+		case record.TypePut:
+			prefix, _, _ := strings.Cut(string(r.Key), "-")
+			switch {
+			case inBatch && owner == "":
+				owner = prefix
+				opsInThisBatch++
+			case inBatch && prefix == owner:
+				opsInThisBatch++
+			case inBatch:
+				t.Errorf("key %q sits inside batch %q", r.Key, owner)
+			default:
+				puts++
+			}
+		}
+		return nil
+	})
+
+	if err != nil {
+		t.Fatalf("Replay() error: %v", err)
+	}
+
+	if inBatch {
+		t.Errorf("log ends inside an open batch")
+	}
+
+	if batches != n || puts != n {
+		t.Errorf("batches = %d, puts = %d; want %d and %d", batches, puts, n, n)
+	}
 }
