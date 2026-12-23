@@ -103,7 +103,8 @@ Open  ->  replay every segment, oldest first, to rebuild the index
 - **Sync policies and errors:** `wal.WithSegmentSyncPolicy` and `wal.WithSegmentSyncInterval` work like the options in the durability table. After a failed write, sync or rotation, the store refuses all later writes, and `Close` reports a failed background sync.
 - **Recovery:** a torn tail in the newest segment is cut off. A cut-off record in an older segment is an error, because rotation syncs a segment before closing it.
 - **Merging:** `s.Merge()` rewrites the closed segments into one file that keeps only live records, then deletes the older ones. The newest (active) segment is never touched. The clean file is written to a `.log.tmp` file, synced, and renamed over the newest closed segment, so a crash leaves either the old log or the new one. It also keeps a tombstone for every deleted key, so a crash that leaves old segments next to the clean file cannot bring a deleted key back. It holds the store lock while it runs, and nothing calls it automatically yet.
-- **Batches:** `b := store.NewBatch()`, then `b.Put` and `b.Delete`, then `s.Apply(b)`. Building a batch does not touch the store. `Apply` writes a begin record, the ops, then a commit record, and updates the index only after the commit. On open, a batch with no commit record is dropped and cut off the log.
+- **Batches:** `b := store.NewBatch()`, then `b.Put` and `b.Delete`, then `s.Apply(b)`. Building a batch does not touch the store. `Apply` writes a begin record, the ops, then a commit record, as one unit, and updates the index only after the commit. On open, a batch with no commit record is dropped and cut off the log, even when it spans several segments. An op over the 16 MiB record limit is rejected before anything is written.
+- **Group commit:** with the default sync policy, `Put`, `Delete` and `Apply` do not fsync on their own. Each one sends a request to a single worker goroutine. The worker takes every request that is waiting, writes them all, fsyncs once, updates the index, then replies. A call returns only after its data is on disk, so durability is the same as before. On an Apple M4 Pro, 300 puts from 64 writers cost about 0.13 ms each, against about 3.7 ms with one writer or before group commit. `Close` finishes the requests already queued, and later writes return `store.ErrClosed`. If an fsync fails, every request in that group gets the error, none of them reach the index, and the store refuses all later writes until it is reopened.
 
 ## Crash recovery
 
@@ -166,4 +167,5 @@ go test -run='^$' -fuzz=FuzzDecode -fuzztime=30s ./internal/record
 - Nothing stops two processes opening the same log (no file lock).
 - `DurableStore` does not sync the directory after it creates the log file.
 - Junk or zeros left at the end of the log by a crash are treated as corruption, so the store will not open.
-- A failed batch leaves its records in the log. A normal `Put` made after it is lost on reopen. A batch that spans a segment rotation is not handled yet.
+- `SegmentStore` readers wait while the worker fsyncs a group, because the worker holds the store lock through the fsync.
+- `Merge`, `Close` and writes all share one lock, so a long `Merge` blocks writers too.

@@ -107,6 +107,20 @@ What this gives you:
 Real databases like SQLite, Postgres and LevelDB rely on the same idea. This step is the foundation that the rest of your project builds on: WAL, crash recovery and compaction.
 
 
+## Step 4: Write-ahead log, append and replay
+
+The rule: log first, apply second. If the log write fails, return the error and leave memory alone. Otherwise memory would hold a write that is not on disk.
+
+- `WAL.Append` writes the encoded record to the end of the file. `WAL.Replay` reads records from the start until a clean EOF and hands each one to a callback.
+- `DurableStore` appends to the log, then updates its map. On open it replays the log into an empty map. Last write wins, and a delete record removes the key.
+- Buffering alone is not durability. Data in a `bufio` buffer or the OS page cache is lost on a crash. That is what step 5 is about.
+
+How it is tested:
+- Put some keys, close, reopen, and the keys are there.
+- Overwrites and deletes replay in the right order.
+- The shared `RunStoreSuite` from step 2 runs against `DurableStore` too.
+- A randomized test applies 10,000 random ops over 100 keys to a `MemStore` and a `DurableStore`, reopens the durable one every 1,000 ops, then compares the final state.
+
 ## Step 5: Durability and fsync
 
 What fsync does is guarantee the data is physically saved to the disk, not just held in OS memory.
@@ -216,3 +230,47 @@ wal.log: [name=andy][lang=go]
 records
 map: name=andy, lang=go
 same, data
+
+## Step 8: Segments and concurrency
+
+1. Segments
+- The log is split into numbered files, and only the newest one is written. When it passes a size limit, it is synced, closed, and a new one starts. The folder is synced so the new name survives a crash.
+- `SegmentStore` keeps only `key -> {file, offset, size}` in memory. A `Get` reads the record from disk with `ReadAt`. Open replays every segment, oldest first, to rebuild that index.
+- A torn tail is cut off only in the newest segment. A cut-off record in an older segment is an error, because rotation syncs a segment before closing it.
+
+2. Merge
+- Rewrites the closed segments into one file with only live records, using the same temp file, sync, rename trick as compaction.
+- With several files, a delete record cannot be dropped. An old segment left behind by a crash could bring the put back. So the merged file keeps one tombstone per deleted key.
+- Merge holds the store lock the whole time, so it blocks reads and writes.
+
+3. Batches (`Apply`)
+- A batch is written as `Begin`, the ops, `Commit`. On open, replay holds the ops back until it sees `Commit`. A log that ends mid-batch drops the held ops and is cut back to the `Begin`.
+- A commit marker alone is not enough. Replay cannot tell a batch op from a normal put without a start marker too.
+- A batch can span a rotation. The cut-back then has to delete the newer segments and truncate the one holding `Begin` (`TruncateAt`). My first version truncated the newest file at an offset that belonged to an older one, and corrupted it.
+- A failed batch that leaves its `Begin` in the log, followed by a normal `Put`, loses that `Put` on reopen, because replay treats it as part of the unfinished batch. Fix: check the size of every op before writing anything, so a bad batch never reaches the log.
+- Tested by cutting the log at every byte inside a batch: the batch is all or nothing, and a write after recovery still reads back.
+
+4. Group commit
+- Before: every `Put` held the store lock through its own fsync, so 64 writers paid 64 fsyncs one after another.
+- Now: writers send a request on a channel and wait. One worker goroutine takes everything queued, appends it all with no fsync, fsyncs once, updates the index, then replies on each request's own channel. A call returns only after its data is durable, so the guarantee is the same.
+- Groups form by themselves. While one fsync runs, the next requests pile up in the queue, and they become the next group.
+- The index is updated after the fsync, so a `Get` never sees data that is not on disk.
+- A batch is one request holding `Begin`, the ops and `Commit`, so a normal `Put` can never land in the middle of a batch.
+- To make this testable, the WAL got `AppendNoSync`, `Sync`, `Flush`, and two test seams: a hook that runs before each fsync, and one that can make an fsync fail.
+
+Numbers (`make bench-sync`, 300 puts, default sync policy, Apple M4 Pro):
+
+| Writers | Before group commit | After group commit |
+|---|---|---|
+| 1 | 3.7 ms/op | 3.7 to 3.9 ms/op |
+| 64 | 3.7 ms/op | 0.12 to 0.14 ms/op (7,000 to 8,400 ops/s) |
+
+About 27x faster with 64 writers. One writer is unchanged, because a group of one still pays a full fsync. In a direct test, 300 puts from 64 writers used 9 fsyncs.
+
+What went wrong along the way (all found by tests):
+- `Close` closes the request channel. Receiving from a closed channel returns nil forever, so the worker filled a group with nil requests and crashed. Fix: check the `ok` from the receive.
+- A bare `break` inside a `select` only leaves the `select`, not the loop. The worker spun waiting for a full group of 128 and every `Put` hung. Fix: a labeled break.
+- My first benchmark called `wg.Wait()` inside the loop that starts the writers, so the 64 writers ran one at a time and the "64 writers" baseline was really one writer.
+- A failed fsync must fail the whole group and index nothing. The WAL also refuses all later writes, even after the disk recovers, because it no longer knows what reached the disk.
+
+Still open: readers wait while the worker fsyncs, because it holds the store lock. Merge also blocks writers. `Delete` of a missing key still writes a tombstone.
