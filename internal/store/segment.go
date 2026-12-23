@@ -11,8 +11,8 @@ import (
 const maxGroup = 128 // Most requests one fsync will cover
 
 type request struct {
-	rec  record.Record
-	done chan error // Buffered 1, so the worker never blocks replying
+	recs []record.Record // Put or Delete: 1 record. Batch (begin, ops, commit)
+	done chan error      // Buffered 1, so the worker never blocks replying
 }
 
 type SegmentStore struct {
@@ -192,41 +192,12 @@ func (s *SegmentStore) Apply(b *Batch) error {
 		return nil
 	}
 
-	for _, r := range b.ops {
-		if len(r.Key)+len(r.Value) > record.MaxRecordSize {
-			return record.ErrTooLarge
-		}
-	}
+	recs := make([]record.Record, 0, len(b.ops)+2)
+	recs = append(recs, record.Record{Type: record.TypeBatchBegin})
+	recs = append(recs, b.ops...)
+	recs = append(recs, record.Record{Type: record.TypeBatchCommit})
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if _, err := s.w.Append(record.Record{Type: record.TypeBatchBegin}); err != nil {
-		return err
-	}
-
-	locs := make([]wal.Location, len(b.ops))
-	for i, r := range b.ops {
-		loc, err := s.w.Append(r)
-		if err != nil {
-			return err
-		}
-		locs[i] = loc
-	}
-
-	if _, err := s.w.Append(record.Record{Type: record.TypeBatchCommit}); err != nil {
-		return err
-	}
-
-	for i, r := range b.ops {
-		switch r.Type {
-		case record.TypePut:
-			s.index[string(r.Key)] = locs[i]
-		case record.TypeDelete:
-			delete(s.index, string(r.Key))
-		}
-	}
-	return nil
+	return s.submit(recs...)
 }
 
 func (s *SegmentStore) Close() error {
@@ -269,11 +240,16 @@ func (s *SegmentStore) commit(group []*request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	locs := make([]wal.Location, len(group))
+	locs := make([][]wal.Location, len(group)) // locs[i][j] = where request i's record j landed
 	var err error
+
+write:
 	for i, r := range group {
-		if locs[i], err = s.w.AppendNoSync(r.rec); err != nil {
-			break
+		locs[i] = make([]wal.Location, len(r.recs))
+		for j, rec := range r.recs {
+			if locs[i][j], err = s.w.AppendNoSync(rec); err != nil {
+				break write
+			}
 		}
 	}
 	if err == nil {
@@ -282,11 +258,13 @@ func (s *SegmentStore) commit(group []*request) {
 
 	if err == nil {
 		for i, r := range group {
-			switch r.rec.Type {
-			case record.TypePut:
-				s.index[string(r.rec.Key)] = locs[i]
-			case record.TypeDelete:
-				delete(s.index, string(r.rec.Key))
+			for j, rec := range r.recs {
+				switch rec.Type {
+				case record.TypePut:
+					s.index[string(rec.Key)] = locs[i][j]
+				case record.TypeDelete:
+					delete(s.index, string(rec.Key))
+				}
 			}
 		}
 	}
@@ -297,12 +275,14 @@ func (s *SegmentStore) commit(group []*request) {
 }
 
 // submit queues rec for the worker and waits until it is durable and indexed.
-func (s *SegmentStore) submit(rec record.Record) error {
-	if len(rec.Key)+len(rec.Value) > record.MaxRecordSize {
-		return record.ErrTooLarge
+func (s *SegmentStore) submit(recs ...record.Record) error {
+	for _, rec := range recs {
+		if len(rec.Key)+len(rec.Value) > record.MaxRecordSize {
+			return record.ErrTooLarge
+		}
 	}
 
-	req := &request{rec: rec, done: make(chan error, 1)}
+	req := &request{recs: recs, done: make(chan error, 1)}
 
 	s.closeMu.RLock()
 	if s.closed {

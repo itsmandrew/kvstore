@@ -194,3 +194,64 @@ func TestConcurrentDeletesShareFsyncs(t *testing.T) {
 		t.Errorf("fsyncs = %d for %d deletes, want at most 16 (deletes should share fsyncs)", n, writers)
 	}
 }
+
+func TestConcurrentAppliesShareFsyncs(t *testing.T) {
+	var syncs atomic.Int64
+	slowDisk := func() {
+		syncs.Add(1)
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	dir := t.TempDir()
+	s, err := store.OpenSegmentStore(dir, wal.WithSegmentSyncHook(slowDisk))
+	if err != nil {
+		t.Fatalf("OpenSegmentStore() error: %v", err)
+	}
+
+	const writers = 64
+	suffixes := []string{"a", "b", "c"}
+
+	var wg sync.WaitGroup
+	for i := range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			b := store.NewBatch()
+			for _, sfx := range suffixes {
+				b.Put(fmt.Appendf(nil, "g%d-%s", i, sfx), fmt.Appendf(nil, "v%d-%s", i, sfx))
+			}
+			if err := s.Apply(b); err != nil {
+				t.Errorf("Apply() error: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	check := func(s *store.SegmentStore, when string) {
+		t.Helper()
+		for i := range writers {
+			for _, sfx := range suffixes {
+				key := fmt.Appendf(nil, "g%d-%s", i, sfx)
+				want := fmt.Sprintf("v%d-%s", i, sfx)
+				if got, err := s.Get(key); err != nil || string(got) != want {
+					t.Errorf("%s: Get(%s) = %q, %v; want %q", when, key, got, err, want)
+				}
+			}
+		}
+	}
+	check(s, "after Apply")
+
+	if n := syncs.Load(); n > 16 {
+		t.Errorf("fsyncs = %d for %d batches, want at most 16 (batches should share fsyncs)", n, writers)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+
+	s, err = store.OpenSegmentStore(dir, wal.WithSegmentSyncPolicy(wal.SyncNever))
+	if err != nil {
+		t.Fatalf("reopen error: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	check(s, "after reopen")
+}
