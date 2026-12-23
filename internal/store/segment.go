@@ -281,7 +281,10 @@ func (s *SegmentStore) run() {
 	drain:
 		for len(group) < maxGroup {
 			select {
-			case r := <-s.reqs:
+			case r, ok := <-s.reqs:
+				if !ok { // Close shut the queue: commit what we have, then exit
+					break drain
+				}
 				group = append(group, r)
 			default:
 				break drain
