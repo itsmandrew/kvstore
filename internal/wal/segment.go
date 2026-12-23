@@ -165,6 +165,7 @@ func (s *SegmentedWAL) Sync() error {
 	return nil
 }
 
+// Flush syncs the active segment if the policy is SyncAlways
 func (s *SegmentedWAL) Flush() error {
 	if s.policy != SyncAlways {
 		return nil
