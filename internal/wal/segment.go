@@ -15,18 +15,19 @@ import (
 // SegmentedWAL is a log split into numbered files (000001.log, ...).
 // Only the newest file is written to.
 type SegmentedWAL struct {
-	dir      string
-	maxSize  int64      // Rotate once the active segment passes this
-	f        file       // The active segment
-	id       int        // Its number, e.g. 3 means 000003.log
-	size     int64      // Bytes written to it so far
-	policy   SyncPolicy // when Append syncs
-	interval time.Duration
-	done     chan struct{}
-	stop     chan struct{}
-	mu       sync.Mutex // guards f and err
-	err      error      // First write, sync or rotate failure, never cleared
-	onSync   func()     // test seam: called just before fsync of the active segment
+	dir       string
+	maxSize   int64      // Rotate once the active segment passes this
+	f         file       // The active segment
+	id        int        // Its number, e.g. 3 means 000003.log
+	size      int64      // Bytes written to it so far
+	policy    SyncPolicy // when Append syncs
+	interval  time.Duration
+	done      chan struct{}
+	stop      chan struct{}
+	mu        sync.Mutex   // guards f and err
+	err       error        // First write, sync or rotate failure, never cleared
+	onSync    func()       // test seam: called just before fsync of the active segment
+	syncFault func() error // test seam: a non-nil result fails the fsync
 }
 
 // Location says where a record lives on disk.
@@ -81,6 +82,12 @@ func WithSegmentSyncInterval(d time.Duration) SegmentOption {
 func WithSegmentSyncHook(fn func()) SegmentOption {
 	return func(s *SegmentedWAL) {
 		s.onSync = fn
+	}
+}
+
+func WithSegmentSyncFault(fn func() error) SegmentOption {
+	return func(s *SegmentedWAL) {
+		s.syncFault = fn
 	}
 }
 
@@ -157,7 +164,7 @@ func (s *SegmentedWAL) Sync() error {
 		s.onSync()
 	}
 
-	if err := s.f.Sync(); err != nil {
+	if err := s.sync(); err != nil {
 		s.err = err
 		return err
 	}
@@ -511,7 +518,7 @@ func (s *SegmentedWAL) append(r record.Record, syncNow bool) (Location, error) {
 			s.onSync()
 		}
 
-		if err := s.f.Sync(); err != nil {
+		if err := s.sync(); err != nil {
 			s.err = err
 			return Location{}, err
 		}
@@ -525,4 +532,13 @@ func (s *SegmentedWAL) append(r record.Record, syncNow bool) (Location, error) {
 	}
 
 	return loc, nil
+}
+
+func (s *SegmentedWAL) sync() error {
+	if s.syncFault != nil {
+		if err := s.syncFault(); err != nil {
+			return err
+		}
+	}
+	return s.f.Sync()
 }

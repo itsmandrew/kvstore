@@ -353,3 +353,78 @@ func TestBatchesStayContiguousInTheLog(t *testing.T) {
 		t.Errorf("batches = %d, puts = %d; want %d and %d", batches, puts, n, n)
 	}
 }
+
+func TestFailedFsyncFailsTheWholeGroup(t *testing.T) {
+	errDisk := errors.New("disk on fire")
+	var fail atomic.Bool
+
+	dir := t.TempDir()
+	s, err := store.OpenSegmentStore(dir,
+		wal.WithSegmentSyncHook(func() { time.Sleep(2 * time.Millisecond) }), // let a group form
+		wal.WithSegmentSyncFault(func() error {
+			if fail.Load() {
+				return errDisk
+			}
+			return nil
+		}))
+	if err != nil {
+		t.Fatalf("OpenSegmentStore() error: %v", err)
+	}
+
+	if err := s.Put([]byte("a"), []byte("1")); err != nil {
+		t.Fatalf("Put(a) error: %v", err)
+	}
+
+	fail.Store(true)
+
+	const writers = 16
+	errs := make([]error, writers)
+
+	var wg sync.WaitGroup
+	for i := range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = s.Put(fmt.Appendf(nil, "key-%d", i), []byte("v"))
+		}()
+	}
+	wg.Wait()
+
+	// Every writer is told the write failed, and none is visible.
+	for i, err := range errs {
+		if !errors.Is(err, errDisk) {
+			t.Errorf("Put(key-%d) error = %v, want %v", i, err, errDisk)
+		}
+
+		if _, err := s.Get(fmt.Appendf(nil, "key-%d", i)); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("Get(key-%d) after failed fsync error = %v, want %v", i, err, store.ErrNotFound)
+		}
+	}
+
+	// Log is poisoned: even with the disk "fixed", writes are refused.
+	fail.Store(false)
+	if err := s.Put([]byte("later"), []byte("x")); err == nil {
+		t.Errorf("Put(later) after a failed fsync succeeded, want an error")
+	}
+
+	// Data acknowledged before the failure is still there.
+	if got, err := s.Get([]byte("a")); err != nil || string(got) != "1" {
+		t.Errorf("Get(a) = %q, %v; waqnt %q", got, err, "1")
+	}
+
+	_ = s.Close()
+
+	// Reopen: store opens, keeps "a", and never saw "later"
+	s, err = store.OpenSegmentStore(dir, wal.WithSegmentSyncPolicy(wal.SyncNever))
+	if err != nil {
+		t.Fatalf("reopen error: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if got, err := s.Get([]byte("a")); err != nil || string(got) != "1" {
+		t.Errorf("Get(a) after reopen = %q, %v; want %q", got, err, "1")
+	}
+
+	if _, err := s.Get([]byte("later")); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Get(later) after reopen error = %v, want %v", err, store.ErrNotFound)
+	}
+}
