@@ -145,3 +145,52 @@ func TestCloseStopsTheWorker(t *testing.T) {
 		t.Errorf("goroutines: %d before, %d after Close; the worker is still running", before, after)
 	}
 }
+
+func TestConcurrentDeletesShareFsyncs(t *testing.T) {
+	var syncs atomic.Int64
+	slowDisk := func() {
+		syncs.Add(1)
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	s, err := store.OpenSegmentStore(t.TempDir(),
+		wal.WithSegmentSyncHook(slowDisk))
+
+	if err != nil {
+		t.Fatalf("OpenSegmentStore() error: %v", err)
+	}
+
+	t.Cleanup(func() { _ = s.Close() })
+
+	const writers = 64
+	for i := range writers {
+		if err := s.Put(fmt.Appendf(nil, "key-%d", i), []byte("v")); err != nil {
+			t.Fatalf("Put() error: %v", err)
+		}
+	}
+	syncs.Store(0) // Count only the deletes
+
+	var wg sync.WaitGroup
+	for i := range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			key := fmt.Appendf(nil, "key-%d", i)
+			if err := s.Delete(key); err != nil {
+				t.Errorf("Delete(%s) error: %v", key, err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	for i := range writers {
+		key := fmt.Appendf(nil, "key-%d", i)
+		if _, err := s.Get(key); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("Get(%s) after Delete error = %v, want %v", key, err, store.ErrNotFound)
+		}
+	}
+
+	if n := syncs.Load(); n > 16 {
+		t.Errorf("fsyncs = %d for %d deletes, want at most 16 (deletes should share fsyncs)", n, writers)
+	}
+}

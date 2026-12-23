@@ -97,28 +97,7 @@ func OpenSegmentStore(dir string, opts ...wal.SegmentOption) (*SegmentStore, err
 }
 
 func (s *SegmentStore) Put(key, value []byte) error {
-	if len(key)+len(value) > record.MaxRecordSize {
-		return record.ErrTooLarge
-	}
-
-	req := &request{
-		rec: record.Record{
-			Type:  record.TypePut,
-			Key:   key,
-			Value: value,
-		},
-		done: make(chan error, 1),
-	}
-
-	s.closeMu.RLock()
-	if s.closed {
-		s.closeMu.RUnlock()
-		return ErrClosed
-	}
-	s.reqs <- req
-	s.closeMu.RUnlock()
-
-	return <-req.done
+	return s.submit(record.Record{Type: record.TypePut, Key: key, Value: value})
 }
 
 func (s *SegmentStore) Get(key []byte) ([]byte, error) {
@@ -204,15 +183,7 @@ func (s *SegmentStore) Merge() error {
 }
 
 func (s *SegmentStore) Delete(key []byte) error {
-	r := record.Record{Type: record.TypeDelete, Key: key}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if _, err := s.w.Append(r); err != nil {
-		return err
-	}
-	delete(s.index, string(key))
-	return nil
+	return s.submit(record.Record{Type: record.TypeDelete, Key: key})
 }
 
 // Apply writes every op in b to the log, then updates the index
@@ -311,11 +282,35 @@ func (s *SegmentStore) commit(group []*request) {
 
 	if err == nil {
 		for i, r := range group {
-			s.index[string(r.rec.Key)] = locs[i]
+			switch r.rec.Type {
+			case record.TypePut:
+				s.index[string(r.rec.Key)] = locs[i]
+			case record.TypeDelete:
+				delete(s.index, string(r.rec.Key))
+			}
 		}
 	}
 
 	for _, r := range group {
 		r.done <- err // Nil means durable and indexed
 	}
+}
+
+// submit queues rec for the worker and waits until it is durable and indexed.
+func (s *SegmentStore) submit(rec record.Record) error {
+	if len(rec.Key)+len(rec.Value) > record.MaxRecordSize {
+		return record.ErrTooLarge
+	}
+
+	req := &request{rec: rec, done: make(chan error, 1)}
+
+	s.closeMu.RLock()
+	if s.closed {
+		s.closeMu.RUnlock()
+		return ErrClosed
+	}
+
+	s.reqs <- req
+	s.closeMu.RUnlock()
+	return <-req.done
 }
