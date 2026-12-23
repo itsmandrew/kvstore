@@ -8,10 +8,22 @@ import (
 	"github.com/itsmandrew/kvstore/internal/wal"
 )
 
+const maxGroup = 128 // Most requests one fsync will cover
+
+type request struct {
+	rec  record.Record
+	done chan error // Buffered 1, so the worker never blocks replying
+}
+
 type SegmentStore struct {
 	w     *wal.SegmentedWAL
 	mu    sync.RWMutex            // guards index
 	index map[string]wal.Location // key -> where its latest value lives
+
+	closeMu sync.RWMutex // Guards closed, and sends on reqs
+	closed  bool
+	reqs    chan *request // Writers -> worker
+	fin     chan struct{} // Closed when the worker exits
 }
 
 var _ Store = (*SegmentStore)(nil)
@@ -73,22 +85,40 @@ func OpenSegmentStore(dir string, opts ...wal.SegmentOption) (*SegmentStore, err
 		return nil, errors.Join(err, w.Close())
 	}
 
-	return &SegmentStore{w: w, index: index}, nil
+	s := &SegmentStore{
+		w:     w,
+		index: index,
+		reqs:  make(chan *request, maxGroup),
+		fin:   make(chan struct{}),
+	}
+
+	go s.run()
+	return s, nil
 }
 
 func (s *SegmentStore) Put(key, value []byte) error {
-	r := record.Record{Type: record.TypePut, Key: key, Value: value}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	loc, err := s.w.Append(r)
-	if err != nil {
-		return err
+	if len(key)+len(value) > record.MaxRecordSize {
+		return record.ErrTooLarge
 	}
 
-	s.index[string(key)] = loc
-	return nil
+	req := &request{
+		rec: record.Record{
+			Type:  record.TypePut,
+			Key:   key,
+			Value: value,
+		},
+		done: make(chan error, 1),
+	}
+
+	s.closeMu.RLock()
+	if s.closed {
+		s.closeMu.RUnlock()
+		return ErrClosed
+	}
+	s.reqs <- req
+	s.closeMu.RUnlock()
+
+	return <-req.done
 }
 
 func (s *SegmentStore) Get(key []byte) ([]byte, error) {
@@ -229,5 +259,60 @@ func (s *SegmentStore) Apply(b *Batch) error {
 }
 
 func (s *SegmentStore) Close() error {
+	s.closeMu.Lock()
+	if s.closed {
+		s.closeMu.Unlock()
+		return nil
+	}
+	s.closed = true
+	close(s.reqs) // No sender can be mid-send: they hold closeMu.RLock
+	s.closeMu.Unlock()
+
+	<-s.fin
 	return s.w.Close()
+}
+
+func (s *SegmentStore) run() {
+	defer close(s.fin)
+	for first := range s.reqs {
+		// Ends when Close closes reqs, after the queue drains
+		group := []*request{first}
+
+	drain:
+		for len(group) < maxGroup {
+			select {
+			case r := <-s.reqs:
+				group = append(group, r)
+			default:
+				break drain
+			}
+		}
+		s.commit(group)
+	}
+}
+
+func (s *SegmentStore) commit(group []*request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	locs := make([]wal.Location, len(group))
+	var err error
+	for i, r := range group {
+		if locs[i], err = s.w.AppendNoSync(r.rec); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		err = s.w.Flush() // One fsync for the whole group
+	}
+
+	if err == nil {
+		for i, r := range group {
+			s.index[string(r.rec.Key)] = locs[i]
+		}
+	}
+
+	for _, r := range group {
+		r.done <- err // Nil means durable and indexed
+	}
 }
