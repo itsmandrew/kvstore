@@ -41,8 +41,8 @@ func BenchmarkSegmentStorePutSync(b *testing.B) {
 						}
 					}
 				}()
-				wg.Wait()
 			}
+			wg.Wait()
 		})
 	}
 }
