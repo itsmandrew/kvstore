@@ -1,7 +1,9 @@
 package store_test
 
 import (
+	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -48,5 +50,98 @@ func TestConcurrentPutsShareFsyncs(t *testing.T) {
 
 	if n := syncs.Load(); n > 16 {
 		t.Errorf("fsyncs = %d for %d writers, want at most 16 (writes should share fsyncs)", n, writers)
+	}
+}
+
+func TestPutAfterCloseReturnsErrClosed(t *testing.T) {
+	s, err := store.OpenSegmentStore(t.TempDir(),
+		wal.WithSegmentSyncPolicy(wal.SyncNever))
+
+	if err != nil {
+		t.Fatalf("OpenSegmentStore() error: %v", err)
+	}
+
+	if err := s.Put([]byte("a"), []byte("1")); err != nil {
+		t.Fatalf("Put() error: %v", err)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+
+	if err := s.Put([]byte("b"), []byte("2")); !errors.Is(err, store.ErrClosed) {
+		t.Errorf("Put() after Close error = %v, want %v", err, store.ErrClosed)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Errorf("second Close() error: %v", err)
+	}
+}
+
+func TestCloseWhilePutsAreInFlight(t *testing.T) {
+	dir := t.TempDir()
+	open := func() *store.SegmentStore {
+		s, err := store.OpenSegmentStore(dir, wal.WithSegmentSyncPolicy(wal.SyncNever))
+		if err != nil {
+			t.Fatalf("OpenSegmentStore() error: %v", err)
+		}
+		return s
+	}
+
+	s := open()
+
+	const writers = 64
+	results := make([]error, writers)
+	var wg sync.WaitGroup
+	for i := range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = s.Put(fmt.Appendf(nil, "key-%d", i), []byte("v"))
+		}()
+	}
+
+	if err := s.Close(); err != nil { // races with the Puts above
+		t.Fatalf("Close() error: %v", err)
+	}
+	wg.Wait()
+
+	s = open()
+	t.Cleanup(func() { _ = s.Close() })
+
+	for i, err := range results {
+		key := fmt.Appendf(nil, "key-%d", i)
+		_, getErr := s.Get(key)
+		switch {
+		case err == nil && getErr != nil:
+			t.Errorf("Put(%s) returned nil but Get after reopen = %v", key, getErr)
+		case errors.Is(err, store.ErrClosed) && !errors.Is(getErr, store.ErrNotFound):
+			t.Errorf("Put(%s) returned ErrClosed but Get after reopen = %v", key, getErr)
+		case err != nil && !errors.Is(err, store.ErrClosed):
+			t.Errorf("Put(%s) error = %v, want nil or ErrClosed", key, err)
+		}
+	}
+}
+
+func TestCloseStopsTheWorker(t *testing.T) {
+	before := runtime.NumGoroutine()
+
+	s, err := store.OpenSegmentStore(t.TempDir(), wal.WithSegmentSyncPolicy(wal.SyncNever))
+	if err != nil {
+		t.Fatalf("OpenSegmentStore() error: %v", err)
+	}
+	if err := s.Put([]byte("a"), []byte("1")); err != nil {
+		t.Fatalf("Put() error: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for runtime.NumGoroutine() > before && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if after := runtime.NumGoroutine(); after > before {
+		t.Errorf("goroutines: %d before, %d after Close; the worker is still running", before, after)
 	}
 }
