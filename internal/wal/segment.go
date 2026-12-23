@@ -165,6 +165,13 @@ func (s *SegmentedWAL) Sync() error {
 	return nil
 }
 
+func (s *SegmentedWAL) Flush() error {
+	if s.policy != SyncAlways {
+		return nil
+	}
+	return s.Sync()
+}
+
 // Replay calls fn for every record in every segment, oldest first.
 // It returns where the last good record in the newest segment ends. A cut-off
 // record at the end of the newest segment is a torn tail from a crash and is

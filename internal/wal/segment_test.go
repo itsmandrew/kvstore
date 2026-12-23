@@ -725,3 +725,33 @@ func TestAppendNoSyncDefersTheSyncToSync(t *testing.T) {
 		t.Fatalf("calls after Sync = %v, want %v", f.calls, want)
 	}
 }
+
+func TestFlushSyncsOnlyUnderSyncAlways(t *testing.T) {
+	tests := []struct {
+		name string
+		opt  SegmentOption
+		want []string
+	}{
+		{"always (default)", nil, []string{"sync"}},
+		{"never", WithSegmentSyncPolicy(SyncNever), nil},
+		{"interval", WithSegmentSyncInterval(time.Hour), nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeFile{}
+			s := &SegmentedWAL{f: f}
+			if tt.opt != nil {
+				tt.opt(s)
+			}
+
+			if err := s.Flush(); err != nil {
+				t.Fatalf("Flush() error: %v", err)
+			}
+
+			if !slices.Equal(f.calls, tt.want) {
+				t.Errorf("calls = %v, want %v", f.calls, tt.want)
+			}
+		})
+	}
+}
