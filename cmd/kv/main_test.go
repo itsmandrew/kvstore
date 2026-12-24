@@ -17,12 +17,12 @@ func TestPutThenGet(t *testing.T) {
 	dir := t.TempDir()
 
 	var out, errOut bytes.Buffer
-	if code := run([]string{"-dir", dir, "put", "name", "andrew"}, &out, &errOut); code != 0 {
+	if code := run([]string{"-dir", dir, "put", "name", "andrew"}, &out, &errOut); code != exitOk {
 		t.Fatalf("put exit code = %d, stderr: %s", code, errOut.String())
 	}
 	// Second call is a fresh "process": must read what the first one wrote
 	out.Reset()
-	if code := run([]string{"-dir", dir, "get", "name"}, &out, &errOut); code != 0 {
+	if code := run([]string{"-dir", dir, "get", "name"}, &out, &errOut); code != exitOk {
 		t.Fatalf("get exit code = %d, stderr: %s", code, errOut.String())
 	}
 
@@ -35,18 +35,18 @@ func TestDelete(t *testing.T) {
 	dir := t.TempDir()
 	var out, errOut bytes.Buffer
 
-	if code := run([]string{"-dir", dir, "put", "name", "andrew"}, &out, &errOut); code != 0 {
+	if code := run([]string{"-dir", dir, "put", "name", "andrew"}, &out, &errOut); code != exitOk {
 		t.Fatalf("put exit code = %d, stderr: %s", code, errOut.String())
 	}
 
-	if code := run([]string{"-dir", dir, "del", "name"}, &out, &errOut); code != 0 {
+	if code := run([]string{"-dir", dir, "del", "name"}, &out, &errOut); code != exitOk {
 		t.Fatalf("del exit code = %d, stderr: %s", code, errOut.String())
 	}
 
 	// Key is gone, in a fresh "process"
 	out.Reset()
-	if code := run([]string{"-dir", dir, "get", "name"}, &out, &errOut); code != 1 {
-		t.Errorf("get after del exit code = %d, want 1", code)
+	if code := run([]string{"-dir", dir, "get", "name"}, &out, &errOut); code != exitFailure {
+		t.Errorf("get after del exit code = %d, want %d", code, exitFailure)
 	}
 
 	if out.Len() != 0 {
