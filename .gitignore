@@ -1,0 +1,3 @@
+# Built CLI binary and the CLI default data folder (root only, so cmd/kv is not ignored)
+/kv
+/data/
