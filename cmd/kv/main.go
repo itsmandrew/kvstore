@@ -78,6 +78,15 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 			return 1
 		}
 		_, _ = fmt.Fprintln(stdout, string(v))
+	case "del":
+		if len(rest) != 2 {
+			_, _ = fmt.Fprintln(stderr, "usage: kv del <key>")
+			return 2
+		}
+		if err := s.Delete([]byte(rest[1])); err != nil {
+			_, _ = fmt.Fprintln(stderr, "kv:", err)
+			return 1
+		}
 	default:
 		_, _ = fmt.Fprintf(stderr, "kv: unknown command %q\n%s\n", rest[0], usage())
 		return 2

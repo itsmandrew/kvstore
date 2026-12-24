@@ -30,3 +30,26 @@ func TestPutThenGet(t *testing.T) {
 		t.Errorf("get output = %q, want %q", got, want)
 	}
 }
+
+func TestDelete(t *testing.T) {
+	dir := t.TempDir()
+	var out, errOut bytes.Buffer
+
+	if code := run([]string{"-dir", dir, "put", "name", "andrew"}, &out, &errOut); code != 0 {
+		t.Fatalf("put exit code = %d, stderr: %s", code, errOut.String())
+	}
+
+	if code := run([]string{"-dir", dir, "del", "name"}, &out, &errOut); code != 0 {
+		t.Fatalf("del exit code = %d, stderr: %s", code, errOut.String())
+	}
+
+	// Key is gone, in a fresh "process"
+	out.Reset()
+	if code := run([]string{"-dir", dir, "get", "name"}, &out, &errOut); code != 1 {
+		t.Errorf("get after del exit code = %d, want 1", code)
+	}
+
+	if out.Len() != 0 {
+		t.Errorf("get after del printed %q to stdout, want nothing", out.String())
+	}
+}
