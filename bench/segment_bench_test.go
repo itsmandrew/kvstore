@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/itsmandrew/kvstore/internal/store"
+	"github.com/itsmandrew/kvstore/internal/wal"
 )
 
 func BenchmarkSegmentStorePutSync(b *testing.B) {
@@ -44,5 +45,34 @@ func BenchmarkSegmentStorePutSync(b *testing.B) {
 			}
 			wg.Wait()
 		})
+	}
+}
+
+func BenchmarkSegmentStoreSeqWrite(b *testing.B) {
+	s, err := store.OpenSegmentStore(b.TempDir(),
+		wal.WithSegmentSyncPolicy(wal.SyncNever))
+
+	if err != nil {
+		b.Fatalf("OpenSegmentStore() error: %v", err)
+	}
+
+	b.Cleanup(func() { _ = s.Close() })
+
+	// Build the keys first, so timer measures the store and not fmt.
+	keys := make([][]byte, b.N)
+	for i := range keys {
+		keys[i] = fmt.Appendf(nil, "key-%09d", i)
+	}
+
+	value := make([]byte, 100)
+
+	b.SetBytes(int64(len(keys[0]) + len(value)))
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for i := range b.N {
+		if err := s.Put(keys[i], value); err != nil {
+			b.Fatalf("Put() error: %v", err)
+		}
 	}
 }
