@@ -15,6 +15,13 @@ type request struct {
 	done chan error      // Buffered 1, so the worker never blocks replying
 }
 
+type Stats struct {
+	Keys      int   // Live Keys
+	Segments  int   // Log files
+	Bytes     int64 // Total size of the log on disk, garbage included
+	LiveBytes int64 // Size of the latest record of each live key
+}
+
 type SegmentStore struct {
 	w     *wal.SegmentedWAL
 	mu    sync.RWMutex            // guards index
@@ -198,6 +205,22 @@ func (s *SegmentStore) Apply(b *Batch) error {
 	recs = append(recs, record.Record{Type: record.TypeBatchCommit})
 
 	return s.submit(recs...)
+}
+
+func (s *SegmentStore) Stats() (Stats, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	segments, size, err := s.w.Stats()
+	if err != nil {
+		return Stats{}, err
+	}
+
+	st := Stats{Keys: len(s.index), Segments: segments, Bytes: size}
+	for _, loc := range s.index {
+		st.LiveBytes += int64(loc.Size)
+	}
+	return st, nil
 }
 
 func (s *SegmentStore) Close() error {

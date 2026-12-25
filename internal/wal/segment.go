@@ -419,6 +419,23 @@ func (m *MergeWriter) Abort() error {
 	return errors.Join(m.f.Close(), err)
 }
 
+// Stats counts the live keys and measures the log.
+func (s *SegmentedWAL) Stats() (segments int, size int64, err error) {
+	ids, err := listSegments(s.dir)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	for _, id := range ids {
+		info, err := os.Stat(segmentPath(s.dir, id))
+		if err != nil {
+			return 0, 0, err
+		}
+		size += info.Size()
+	}
+	return len(ids), size, nil
+}
+
 // segmentPath returns the path of segment id, e.g. dir/000001.log
 func segmentPath(dir string, id int) string {
 	return filepath.Join(dir, fmt.Sprintf("%06d.log", id))
