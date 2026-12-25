@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/itsmandrew/kvstore/internal/store"
+	"github.com/itsmandrew/kvstore/internal/wal"
 )
 
 // Exit codes. A script can tell "you typed it wrong" from "the store failed".
@@ -35,6 +36,8 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 
 	// Declare the one flag we accept. dir is a pointer, filled in by Parse
 	dir := fs.String("dir", "data", "folder that holds the store")
+	segSize := fs.Int64("segment-size", 4<<20, "start a new log file after this many bytes")
+
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -48,7 +51,7 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 	}
 
 	// Open the store, this replays the log, so it can fail
-	s, err := store.OpenSegmentStore(*dir) // *dir reads the pointer
+	s, err := store.OpenSegmentStore(*dir, wal.WithMaxSegmentSize(*segSize)) // *dir reads the pointer
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "kv:", err)
 		return exitFailure
@@ -108,7 +111,15 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 
 		_, _ = fmt.Fprintf(stdout, "keys: %d\nsegments: %d\nbytes: %d\nlive bytes: %d\n",
 			st.Keys, st.Segments, st.Bytes, st.LiveBytes)
-
+	case "compact":
+		if len(rest) != 1 {
+			_, _ = fmt.Fprintln(stderr, "usage: kv compact")
+			return exitUsage
+		}
+		if err := s.Merge(); err != nil {
+			_, _ = fmt.Fprintln(stderr, "kv:", err)
+			return exitFailure
+		}
 	default:
 		_, _ = fmt.Fprintf(stderr, "kv: unknown command %q\n%s\n", rest[0], usage())
 		return exitUsage

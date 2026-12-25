@@ -80,3 +80,54 @@ func TestStats(t *testing.T) {
 		t.Errorf("stats output = %q, want %q", got, want)
 	}
 }
+
+func TestCompact(t *testing.T) {
+	dir := t.TempDir()
+
+	for i := range 20 {
+		runKV(t, dir, "put", "a", fmt.Sprintf("v%d", i))
+	}
+
+	segBefore, sizeBefore := statsOf(t, dir)
+	if segBefore < 2 {
+		t.Fatalf("setup: %d segments, want several so there is something to merge", segBefore)
+	}
+
+	runKV(t, dir, "compact")
+
+	segAfter, sizeAfter := statsOf(t, dir)
+	if sizeAfter >= sizeBefore {
+		t.Errorf("bytes after compact = %d, want fewer than %d", sizeAfter, sizeBefore)
+	}
+
+	if segAfter >= segBefore {
+		t.Errorf("segments after compact = %d, want fewer than %d", segAfter, segBefore)
+	}
+	if got, want := runKV(t, dir, "get", "a"), "v19\n"; got != want {
+		t.Errorf("get after compact = %q, want %q", got, want)
+	}
+
+}
+
+func runKV(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	var out, errOut bytes.Buffer
+
+	full := append([]string{"-dir", dir, "-segment-size", "100"}, args...)
+	if code := run(full, &out, &errOut); code != exitOk {
+		t.Fatalf("kv %v exit code = %d, stderr: %s", args, code, errOut.String())
+	}
+	return out.String()
+}
+
+func statsOf(t *testing.T, dir string) (segments int, size int64) {
+	t.Helper()
+	var keys int
+	var live int64
+
+	out := runKV(t, dir, "stats")
+	if _, err := fmt.Sscanf(out, "keys: %d\nsegments: %d\nbytes: %d\nlive bytes: %d\n", &keys, &segments, &size, &live); err != nil {
+		t.Fatalf("cannot parse stats output %q: %v", out, err)
+	}
+	return segments, size
+}
