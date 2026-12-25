@@ -94,6 +94,21 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 			_, _ = fmt.Fprintln(stderr, "kv:", err)
 			return exitFailure
 		}
+	case "stats":
+		if len(rest) != 1 {
+			_, _ = fmt.Fprintln(stderr, "usage: kv stats")
+			return exitUsage
+		}
+		st, err := s.Stats()
+
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "kv:", err)
+			return exitFailure
+		}
+
+		_, _ = fmt.Fprintf(stdout, "keys: %d\nsegments: %d\nbytes: %d\nlive bytes: %d\n",
+			st.Keys, st.Segments, st.Bytes, st.LiveBytes)
+
 	default:
 		_, _ = fmt.Fprintf(stderr, "kv: unknown command %q\n%s\n", rest[0], usage())
 		return exitUsage
