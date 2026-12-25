@@ -2,6 +2,7 @@ package bench
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -72,6 +73,42 @@ func BenchmarkSegmentStoreSeqWrite(b *testing.B) {
 
 	for i := range b.N {
 		if err := s.Put(keys[i], value); err != nil {
+			b.Fatalf("Put() error: %v", err)
+		}
+	}
+}
+
+func BenchmarkSegmentStoreRandWrite(b *testing.B) {
+	s, err := store.OpenSegmentStore(b.TempDir(),
+		wal.WithSegmentSyncPolicy(wal.SyncNever))
+
+	if err != nil {
+		b.Fatalf("OpenSegmentStore() error: %v", err)
+	}
+	b.Cleanup(func() { _ = s.Close() })
+
+	// Fixed set of keys, so random picks overwrite each other like real traffic.
+	const keyspace = 100_000
+	pool := make([][]byte, keyspace)
+
+	for i := range pool {
+		pool[i] = fmt.Appendf(nil, "key-%09d", i)
+	}
+	// Pick the order up front, w/ a fixed seed, so every run does the same work
+	rng := rand.New(rand.NewPCG(1, 2))
+	picks := make([]int, b.N)
+
+	for i := range picks {
+		picks[i] = rng.IntN(keyspace)
+	}
+
+	value := make([]byte, 100)
+
+	b.SetBytes(int64(len(pool[0]) + len(value)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for _, p := range picks {
+		if err := s.Put(pool[p], value); err != nil {
 			b.Fatalf("Put() error: %v", err)
 		}
 	}
