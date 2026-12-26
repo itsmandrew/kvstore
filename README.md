@@ -72,6 +72,7 @@ replay every segment, oldest first -> rebuild the index
 - **Batches are all or nothing.** `Apply` writes a begin record, the ops, then a commit record. On open, a batch without a commit is dropped, even if it spans several segments.
 - **Group commit.** Many writers share one fsync, and each call still waits for its data to be on disk.
 - **A failed fsync fails the whole group.** None of those writes become visible, and the store refuses all later writes until it is reopened.
+- **One process at a time.** A `LOCK` file in the data folder is locked while a store is open. A second process gets `folder is in use by another store` (exit code 1) right away, instead of waiting or corrupting the log. Retry if you need to.
 - **No deleted key comes back.** `Merge` keeps a tombstone for every deleted key, so a crash that leaves old segments behind cannot undelete it.
 
 ## Benchmarks
@@ -98,7 +99,6 @@ A CPU profile of random read showed 69% of the time in `os.Open`, because every 
 
 ## Known limitations
 
-- Nothing stops two processes opening the same log (no file lock).
 - Readers wait while the worker fsyncs a group, because it holds the store lock.
 - `Merge` blocks reads and writes while it runs, and it never touches the newest segment, so garbage there stays until the log rotates.
 - `Merge` keeps one tombstone per deleted key forever.
