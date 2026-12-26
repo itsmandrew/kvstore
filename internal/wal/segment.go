@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/itsmandrew/kvstore/internal/record"
@@ -29,7 +30,8 @@ type SegmentedWAL struct {
 	onSync    func()           // test seam: called just before fsync of the active segment
 	syncFault func() error     // test seam: a non-nil result fails the fsync
 	rmu       sync.Mutex       // guards readers
-	readers   map[int]*os.File //open read-only handles, one per segment
+	readers   map[int]*os.File // open read-only handles, one per segment
+	lock      *os.File         // holds the folder lock until Close
 }
 
 // Location says where a record lives on disk.
@@ -94,6 +96,23 @@ func WithSegmentSyncFault(fn func() error) SegmentOption {
 	}
 }
 
+var ErrLocked = errors.New("wal: folder is in use by another store")
+
+func lockDir(dir string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(dir, "LOCK"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, ErrLocked
+		}
+		return nil, err
+	}
+	return f, nil
+}
+
 // OpenDir opens the segmented log in dir.
 func OpenDir(dir string, opts ...SegmentOption) (*SegmentedWAL, error) {
 	s := &SegmentedWAL{dir: dir, id: 1}
@@ -108,6 +127,17 @@ func OpenDir(dir string, opts ...SegmentOption) (*SegmentedWAL, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
+	lock, err := lockDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	s.lock = lock
+	opened := false
+	defer func() {
+		if !opened {
+			_ = lock.Close() // a failed open must not leave the folder locked
+		}
+	}()
 
 	// Resume at the newest existing segment, if there is one
 	ids, err := listSegments(dir)
@@ -141,6 +171,7 @@ func OpenDir(dir string, opts ...SegmentOption) (*SegmentedWAL, error) {
 		s.startSyncLoop()
 	}
 
+	opened = true
 	return s, nil
 }
 
@@ -332,7 +363,11 @@ func (s *SegmentedWAL) Close() error {
 		syncErr = s.f.Sync()
 	}
 	s.dropAllReaders()
-	return errors.Join(s.err, syncErr, s.f.Close())
+	closeErr := errors.Join(s.err, syncErr, s.f.Close())
+	if s.lock != nil {
+		closeErr = errors.Join(closeErr, s.lock.Close())
+	}
+	return closeErr
 }
 
 // Read returns the record stored at loc.
