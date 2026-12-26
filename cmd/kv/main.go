@@ -158,10 +158,26 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 			_, _ = fmt.Fprintln(stderr, "usage: kv compact")
 			return exitUsage
 		}
+
+		before, err := s.Stats()
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "kv:", err)
+			return exitFailure
+		}
+
 		if err := s.Merge(); err != nil {
 			_, _ = fmt.Fprintln(stderr, "kv:", err)
 			return exitFailure
 		}
+
+		after, err := s.Stats()
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "kv:", err)
+			return exitFailure
+		}
+		_, _ = fmt.Fprintf(stdout, "segments: %d -> %d\nbytes: %d -> %d\n",
+			before.Segments, after.Segments, before.Bytes, after.Bytes)
+
 	default:
 		_, _ = fmt.Fprintf(stderr, "kv: unknown command %q\n%s\n", rest[0], usage())
 		return exitUsage

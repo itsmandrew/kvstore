@@ -142,6 +142,22 @@ func TestNoCommandIsAUsageError(t *testing.T) {
 	}
 }
 
+func TestCompactReportsWhatItDid(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 20 {
+		runKV(t, dir, "put", "a", fmt.Sprintf("v%d", i))
+	}
+	segBefore, sizeBefore := statsOf(t, dir)
+	got := runKV(t, dir, "compact")
+
+	segAfter, sizeAfter := statsOf(t, dir)
+	want := fmt.Sprintf("segments: %d -> %d\nbytes: %d -> %d\n", segBefore, segAfter, sizeBefore, sizeAfter)
+
+	if got != want {
+		t.Errorf("compact output = %q, want %q", got, want)
+	}
+}
+
 func runKV(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	var out, errOut bytes.Buffer
