@@ -24,10 +24,12 @@ type SegmentedWAL struct {
 	interval  time.Duration
 	done      chan struct{}
 	stop      chan struct{}
-	mu        sync.Mutex   // guards f and err
-	err       error        // First write, sync or rotate failure, never cleared
-	onSync    func()       // test seam: called just before fsync of the active segment
-	syncFault func() error // test seam: a non-nil result fails the fsync
+	mu        sync.Mutex       // guards f and err
+	err       error            // First write, sync or rotate failure, never cleared
+	onSync    func()           // test seam: called just before fsync of the active segment
+	syncFault func() error     // test seam: a non-nil result fails the fsync
+	rmu       sync.Mutex       // guards readers
+	readers   map[int]*os.File //open read-only handles, one per segment
 }
 
 // Location says where a record lives on disk.
@@ -40,9 +42,10 @@ type Location struct {
 // MergeWriter writes merged records to a temp file, then swaps it in on Commit
 type MergeWriter struct {
 	dir  string
-	id   int      // the closed segment the result will replace
-	f    *os.File // the temp file
-	size int64    // bytes written so far
+	id   int           // the closed segment the result will replace
+	f    *os.File      // the temp file
+	size int64         // bytes written so far
+	w    *SegmentedWAL // so Commit can drop the handle of the segment it replaces
 }
 
 // SegmentOption changes how a SegmentedWAL is opened
@@ -294,6 +297,7 @@ func (s *SegmentedWAL) TruncateAt(id int, offset int64) error {
 		if err := os.Remove(segmentPath(s.dir, ids[i])); err != nil {
 			return err
 		}
+		s.dropReaders(ids[i])
 	}
 
 	if s.id != id {
@@ -327,17 +331,16 @@ func (s *SegmentedWAL) Close() error {
 	if s.policy == syncInterval {
 		syncErr = s.f.Sync()
 	}
+	s.dropAllReaders()
 	return errors.Join(s.err, syncErr, s.f.Close())
 }
 
 // Read returns the record stored at loc.
 func (s *SegmentedWAL) Read(loc Location) (record.Record, error) {
-	f, err := os.Open(segmentPath(s.dir, loc.FileID))
+	f, err := s.reader(loc.FileID)
 	if err != nil {
 		return record.Record{}, err
 	}
-
-	defer func() { _ = f.Close() }() // Read-only, close error not actionable
 	return record.Decode(io.NewSectionReader(f, loc.Offset, int64(loc.Size)))
 }
 
@@ -355,7 +358,7 @@ func (s *SegmentedWAL) BeginMerge(id int) (*MergeWriter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &MergeWriter{dir: s.dir, id: id, f: f}, nil
+	return &MergeWriter{dir: s.dir, id: id, f: f, w: s}, nil
 }
 
 // Append writes r to the temp file and returns where it will live after Commit
@@ -385,6 +388,7 @@ func (m *MergeWriter) Commit() error {
 	if err := os.Rename(final+".tmp", final); err != nil {
 		return err
 	}
+	m.w.dropReaders(m.id)
 	return syncDir(m.dir)
 }
 
@@ -406,6 +410,7 @@ func (s *SegmentedWAL) RemoveSegments(ids []int) error {
 			return err
 		}
 	}
+	s.dropReaders(ids...)
 	return syncDir(s.dir)
 }
 
@@ -558,4 +563,46 @@ func (s *SegmentedWAL) sync() error {
 		}
 	}
 	return s.f.Sync()
+}
+
+// reader returns a read-only handle for a segment, opening it the first time.
+func (s *SegmentedWAL) reader(id int) (*os.File, error) {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
+
+	if f, ok := s.readers[id]; ok {
+		return f, nil
+	}
+	f, err := os.Open(segmentPath(s.dir, id))
+	if err != nil {
+		return nil, err
+	}
+
+	if s.readers == nil {
+		s.readers = make(map[int]*os.File)
+	}
+	s.readers[id] = f
+	return f, nil
+}
+
+func (s *SegmentedWAL) dropReaders(ids ...int) {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
+
+	for _, id := range ids {
+		if f, ok := s.readers[id]; ok {
+			_ = f.Close()
+			delete(s.readers, id)
+		}
+	}
+}
+
+func (s *SegmentedWAL) dropAllReaders() {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
+
+	for id, f := range s.readers {
+		_ = f.Close()
+		delete(s.readers, id)
+	}
 }
