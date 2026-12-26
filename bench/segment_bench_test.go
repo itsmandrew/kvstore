@@ -158,3 +158,53 @@ func BenchmarkSegmentStoreRandRead(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkSegmentStoreMixed(b *testing.B) {
+	s, err := store.OpenSegmentStore(b.TempDir(),
+		wal.WithSegmentSyncPolicy(wal.SyncNever))
+
+	if err != nil {
+		b.Fatalf("OpenSegmentStore() error: %v", err)
+	}
+
+	b.Cleanup(func() { _ = s.Close() })
+
+	// Load every key once, outside the timer, so reads find something.
+	const keyspace = 100_000
+	value := make([]byte, 100)
+	pool := make([][]byte, keyspace)
+
+	for i := range pool {
+		pool[i] = fmt.Appendf(nil, "key-%09d", i)
+		if err := s.Put(pool[i], value); err != nil {
+			b.Fatalf("Put() error: %v", err)
+		}
+	}
+
+	// Decide every operation up front, with a fixed seed: which key and whether
+	// it is a write (20%) or a read (80%)
+	rng := rand.New(rand.NewPCG(1, 2))
+	picks := make([]int, b.N)
+	writes := make([]bool, b.N)
+
+	for i := range picks {
+		picks[i] = rng.IntN(keyspace)
+		writes[i] = rng.IntN(100) < 20
+	}
+
+	b.SetBytes(int64(len(value)))
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for i, p := range picks {
+		if writes[i] {
+			if err := s.Put(pool[p], value); err != nil {
+				b.Fatalf("Put() error: %v", err)
+			}
+			continue
+		}
+		if _, err := s.Get(pool[p]); err != nil {
+			b.Fatalf("Get(%s) error: %v", pool[p], err)
+		}
+	}
+}
