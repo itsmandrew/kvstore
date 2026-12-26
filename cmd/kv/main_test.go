@@ -158,6 +158,34 @@ func TestCompactReportsWhatItDid(t *testing.T) {
 	}
 }
 
+func TestWrongArgumentCountsAreUsageErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"put with no value", []string{"put", "k"}},
+		{"put with no key", []string{"put"}},
+		{"put with extra", []string{"put", "k", "v", "x"}},
+		{"get with no key", []string{"get"}},
+		{"get with extra", []string{"get", "k", "x"}},
+		{"del with no key", []string{"del"}},
+		{"del with extra", []string{"del", "k", "x"}},
+		{"stats with extra", []string{"stats", "x"}},
+		{"compact with extra", []string{"compact", "x"}},
+		{"unknown command", []string{"bogus"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			args := append([]string{"-dir", t.TempDir()}, tt.args...)
+			if code := run(args, &out, &errOut); code != exitUsage {
+				t.Errorf("exit code = %d, want %d, stderr: %s", code, exitUsage, errOut.String())
+			}
+		})
+	}
+}
+
 func runKV(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	var out, errOut bytes.Buffer
