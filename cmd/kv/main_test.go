@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/itsmandrew/kvstore/internal/record"
@@ -107,6 +109,37 @@ func TestCompact(t *testing.T) {
 		t.Errorf("get after compact = %q, want %q", got, want)
 	}
 
+}
+
+func TestHelp(t *testing.T) {
+	for _, command := range []string{"help", "-h"} {
+		t.Run(command, func(t *testing.T) {
+			dir := t.TempDir()
+			var out, errOut bytes.Buffer
+			if code := run([]string{"-dir", dir, command}, &out, &errOut); code != exitOk {
+				t.Fatalf("exit code = %d, want %d, stderr: %s", code, exitOk, errOut.String())
+			}
+
+			// The help text lists every command and flag.
+			for _, word := range []string{"put", "get", "del", "stats", "compact", "-dir", "-segment-size"} {
+				if !strings.Contains(out.String(), word) {
+					t.Errorf("help output is missing %q, got:\n%s", word, out.String())
+				}
+			}
+
+			// Asking for help must not open the store, so it creates nothing
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+				t.Errorf("help touched the data folder: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestNoCommandIsAUsageError(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"-dir", t.TempDir()}, &out, &errOut); code != exitUsage {
+		t.Errorf("exit code = %d, want %d", code, exitUsage)
+	}
 }
 
 func runKV(t *testing.T, dir string, args ...string) string {
