@@ -113,3 +113,48 @@ func BenchmarkSegmentStoreRandWrite(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkSegmentStoreRandRead(b *testing.B) {
+	s, err := store.OpenSegmentStore(b.TempDir(),
+		wal.WithSegmentSyncPolicy(wal.SyncNever))
+
+	if err != nil {
+		b.Fatalf("OpenSegmentStore() error: %v", err)
+	}
+
+	b.Cleanup(func() { _ = s.Close() })
+
+	// Load every key once, outside the timer. Gets then have something to find.
+	const keyspace = 100_000
+	value := make([]byte, 100)
+	pool := make([][]byte, keyspace)
+
+	for i := range pool {
+		pool[i] = fmt.Appendf(nil, "key-%09d", i)
+		if err := s.Put(pool[i], value); err != nil {
+			b.Fatalf("Put() error: %v", err)
+		}
+	}
+
+	// Pick the order up front, with a fixed seed, so every run does the same work.
+	rng := rand.New(rand.NewPCG(1, 2))
+	picks := make([]int, b.N)
+
+	for i := range picks {
+		picks[i] = rng.IntN(keyspace)
+	}
+
+	b.SetBytes(int64(len(value)))
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for _, p := range picks {
+		got, err := s.Get(pool[p])
+		if err != nil {
+			b.Fatalf("Get(%s) error: %v", pool[p], err)
+		}
+		if len(got) != len(value) {
+			b.Fatalf("Get(%s) returned %d bytes, want %d", pool[p], len(got), len(value))
+		}
+	}
+}
