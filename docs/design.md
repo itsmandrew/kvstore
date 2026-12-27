@@ -41,6 +41,20 @@ Trade-off:
 - An LSM does the sorting work later, in batches, so writes are cheap and reads and compaction cost more.
 
 
+Read, write and space amplification:
+- Write amplification: bytes written to disk for each byte the user wrote.
+- Read amplification: how many places (pages or files) a single Get has to check.
+- Space amplification: bytes on disk compared to the size of the live data.
+- You can't minimize all three. Improving one makes another worse.
+  - B-tree: low read amplification (a few pages). High write amplification (a whole page rewritten per small change). Moderate space amplification (pages are partly empty after splits).
+  - LSM-tree: low write amplification at write time (sequential appends), but compaction rewrites data later. Higher read amplification (several files). Higher space amplification (old versions and tombstones until compaction).
+  - Compaction is the dial. Compacting more often lowers read and space amplification and raises write amplification.
+
+Why both designs need a WAL:
+- B-tree: a page split touches several pages. A crash halfway leaves a torn, inconsistent tree. The WAL records the change first, so recovery can finish or undo it.
+- LSM-tree: the memtable lives only in RAM, so a crash loses it. The WAL is the durable copy. On open, replay it to rebuild the memtable. Once the memtable is flushed to an SSTable, its WAL is deleted.
+- In both, the WAL is sequential appends, which is cheap. It turns "random write that might tear" into "append now, apply later."
+
 Where my current implementation fits:
 - My current Bitcask store is neither, it's an append-only log (like an LSM's write side) with a hash index (no sorted order). Part 2 gives my store the sorted structure.
 
