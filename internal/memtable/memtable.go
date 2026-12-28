@@ -32,6 +32,7 @@ type Entry struct {
 type Memtable struct {
 	head   *node // sentinel w/ no key; head.next[i] is the first node at level i
 	height int   // levels currently in use (1 to maxHeight)
+	size   int   // bytes of keys and values stored
 }
 
 // New returns an empty Memtable.
@@ -72,6 +73,8 @@ func (t *Memtable) Delete(key []byte) {
 	t.set(key, e)
 }
 
+func (t *Memtable) Size() int { return t.size }
+
 func (t *Memtable) Seek(key []byte) *Iterator {
 	x := t.head
 	for lvl := t.height - 1; lvl >= 0; lvl-- {
@@ -97,6 +100,7 @@ func (t *Memtable) set(key []byte, e Entry) {
 
 	// Level 0 is the full sorted list. If the next node is our key, overwrite it.
 	if n := prev[0].next[0]; n != nil && bytes.Equal(n.key, key) {
+		t.size += len(e.Value) - len(n.entry.Value) // key is already counted
 		n.entry = e
 		return
 	}
@@ -110,11 +114,13 @@ func (t *Memtable) set(key []byte, e Entry) {
 		t.height = h
 	}
 
+	t.size += len(key) + len(e.Value)
 	n := &node{
 		key:   append([]byte(nil), key...),
 		entry: e,
 		next:  make([]*node, h),
 	}
+
 	for lvl := 0; lvl < h; lvl++ {
 		n.next[lvl] = prev[lvl].next[lvl]
 		prev[lvl].next[lvl] = n

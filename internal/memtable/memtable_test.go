@@ -140,3 +140,34 @@ func TestSeekOnEmptyMemtable(t *testing.T) {
 		t.Fatalf("Valid() = true on an empty memtable, want false")
 	}
 }
+
+func TestSize(t *testing.T) {
+	m := memtable.New()
+
+	check := func(step string, want int) {
+		t.Helper()
+		if got := m.Size(); got != want {
+			t.Fatalf("after %s: Size() = %d, want %d", step, got, want)
+		}
+	}
+
+	check("new memtable", 0)
+
+	m.Put([]byte("a"), []byte("111")) // 1 + 3
+	check("put a=111", 4)
+
+	m.Put([]byte("bb"), []byte("2")) // + 2 + 1
+	check("put bb=2", 7)
+
+	m.Put([]byte("a"), []byte("1")) // value 3 -> 1, key not counted again
+	check("overwrite a with a shorter value", 5)
+
+	m.Delete([]byte("bb")) // value 1 -> 0, key stays
+	check("delete bb", 4)
+
+	m.Delete([]byte("ccc")) // tombstone for a key never seen: + 3 + 0
+	check("delete unknown ccc", 7)
+
+	m.Put([]byte("bb"), []byte("xx")) // tombstone replaced by a put: value 0 -> 2
+	check("put over a tombstone", 9)
+}
