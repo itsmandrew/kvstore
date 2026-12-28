@@ -57,3 +57,47 @@ func TestDeleteOfUnknownKeyIsStillATombstone(t *testing.T) {
 		t.Fatalf("Get(z) = (%v, %v), want a tombstone", e, ok)
 	}
 }
+
+func TestIteratorIsSorted(t *testing.T) {
+	m := memtable.New()
+
+	// Written out of order on purpose.
+	m.Put([]byte("c"), []byte("3"))
+	m.Put([]byte("a"), []byte("1"))
+	m.Put([]byte("d"), []byte("4"))
+	m.Put([]byte("b"), []byte("2"))
+	m.Delete([]byte("d")) // tombstone replaces the put
+
+	want := []struct {
+		key, value string
+		typ        record.Type
+	}{
+		{"a", "1", record.TypePut},
+		{"b", "2", record.TypePut},
+		{"c", "3", record.TypePut},
+		{"d", "", record.TypeDelete},
+	}
+
+	i := 0
+	for it := m.Iterator(); it.Valid(); it.Next() {
+		if i >= len(want) {
+			t.Fatalf("iterator yielded extra key %q", it.Key())
+		}
+		w := want[i]
+		if string(it.Key()) != w.key || string(it.Value()) != w.value || it.Type() != w.typ {
+			t.Fatalf("entry %d = (%q, %q, %v), want (%q, %q, %v)",
+				i, it.Key(), it.Value(), it.Type(), w.key, w.value, w.typ)
+		}
+		i++
+	}
+
+	if i != len(want) {
+		t.Fatalf("iterator yielded %d entries, want %d", i, len(want))
+	}
+}
+
+func TestIteratorOnEmptyMemtable(t *testing.T) {
+	if memtable.New().Iterator().Valid() {
+		t.Fatalf("Valid() = true on an empty memtable, want false")
+	}
+}
