@@ -1,6 +1,7 @@
 package memtable_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/itsmandrew/kvstore/internal/memtable"
@@ -98,6 +99,44 @@ func TestIteratorIsSorted(t *testing.T) {
 
 func TestIteratorOnEmptyMemtable(t *testing.T) {
 	if memtable.New().Iterator().Valid() {
+		t.Fatalf("Valid() = true on an empty memtable, want false")
+	}
+}
+
+func TestSeek(t *testing.T) {
+	m := memtable.New()
+	m.Put([]byte("b"), []byte("2"))
+	m.Put([]byte("d"), []byte("4"))
+	m.Put([]byte("f"), []byte("6"))
+
+	tests := []struct {
+		name string
+		seek string
+		want []string // keys the iterator yields from the seek position on
+	}{
+		{"exact match", "d", []string{"d", "f"}},
+		{"between keys", "c", []string{"d", "f"}},
+		{"before all keys", "a", []string{"b", "d", "f"}},
+		{"after all keys", "g", nil},
+		{"last key", "f", []string{"f"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for it := m.Seek([]byte(tt.seek)); it.Valid(); it.Next() {
+				got = append(got, string(it.Key()))
+			}
+
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("Seek(%q) yielded %v, want %v", tt.seek, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSeekOnEmptyMemtable(t *testing.T) {
+	if memtable.New().Seek([]byte("a")).Valid() {
 		t.Fatalf("Valid() = true on an empty memtable, want false")
 	}
 }

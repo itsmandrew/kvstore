@@ -72,6 +72,16 @@ func (t *Memtable) Delete(key []byte) {
 	t.set(key, e)
 }
 
+func (t *Memtable) Seek(key []byte) *Iterator {
+	x := t.head
+	for lvl := t.height - 1; lvl >= 0; lvl-- {
+		for x.next[lvl] != nil && bytes.Compare(x.next[lvl].key, key) < 0 {
+			x = x.next[lvl]
+		}
+	}
+	return &Iterator{n: x.next[0]}
+}
+
 // set stores e under key in the skip list, replacing any existing entry.
 func (t *Memtable) set(key []byte, e Entry) {
 	// prev[i] is the last node at level i whose key is smaller than key.
@@ -111,16 +121,6 @@ func (t *Memtable) set(key []byte, e Entry) {
 	}
 }
 
-// randomHeight flips a coin: heads adds a level. About half of all nodes
-// get height 1, a quarter get 2, and so on, up to maxHeight
-func randomHeight() int {
-	h := 1
-	for h < maxHeight && rand.IntN(2) == 0 {
-		h++
-	}
-	return h
-}
-
 // Iterator returns an iterator positioned at the smallest key.
 func (t *Memtable) Iterator() *Iterator {
 	return &Iterator{n: t.head.next[0]}
@@ -140,3 +140,13 @@ func (it *Iterator) Value() []byte { return it.n.entry.Value }
 
 // Type returns record.TypePut or record.TypeDelete
 func (it *Iterator) Type() record.Type { return it.n.entry.Type }
+
+// randomHeight flips a coin: heads adds a level. About half of all nodes
+// get height 1, a quarter get 2, and so on, up to maxHeight
+func randomHeight() int {
+	h := 1
+	for h < maxHeight && rand.IntN(2) == 0 {
+		h++
+	}
+	return h
+}
