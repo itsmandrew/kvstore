@@ -28,3 +28,9 @@ func (t *Memtable) Get(key []byte) (Entry, bool) {
 	e, ok := t.m[string(key)]
 	return e, ok
 }
+
+// Delete records a tombstone for key. The key stays in the table so it can shadow
+// older values in files on disk.
+func (t *Memtable) Delete(key []byte) {
+	t.m[string(key)] = Entry{Type: record.TypeDelete}
+}
