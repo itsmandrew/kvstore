@@ -3,6 +3,7 @@ package memtable
 import (
 	"bytes"
 	"math/rand/v2"
+	"sync"
 
 	"github.com/itsmandrew/kvstore/internal/record"
 )
@@ -32,9 +33,10 @@ type Entry struct {
 
 // Memtable holds the newest write for each key.
 type Memtable struct {
-	head   *node // sentinel w/ no key; head.next[i] is the first node at level i
-	height int   // levels currently in use (1 to maxHeight)
-	size   int   // bytes of keys and values stored
+	mu     sync.RWMutex // guards everything below
+	head   *node        // sentinel w/ no key; head.next[i] is the first node at level i
+	height int          // levels currently in use (1 to maxHeight)
+	size   int          // bytes of keys and values stored
 }
 
 // New returns an empty Memtable.
@@ -48,11 +50,17 @@ func New() *Memtable {
 // Put sets key to value.
 func (t *Memtable) Put(key, value []byte) {
 	e := Entry{Value: append([]byte(nil), value...), Type: record.TypePut}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.set(key, e)
 }
 
 // Get returns the entry for key, or false if it was never written.
 func (t *Memtable) Get(key []byte) (Entry, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
 	if n := t.findLess(key).next[0]; n != nil && bytes.Equal(n.key, key) {
 		return n.entry, true
 	}
@@ -61,15 +69,22 @@ func (t *Memtable) Get(key []byte) (Entry, bool) {
 
 // Delete records a tombstone for key. The key stays so it can shadow older files.
 func (t *Memtable) Delete(key []byte) {
-	e := Entry{Type: record.TypeDelete}
-	t.set(key, e)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.set(key, Entry{Type: record.TypeDelete})
 }
 
 // Size returns the approximate bytes of keys and values stored.
-func (t *Memtable) Size() int { return t.size }
+func (t *Memtable) Size() int {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.size
+}
 
 // Seek returns an iterator at the first key >= key.
 func (t *Memtable) Seek(key []byte) *Iterator {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	return &Iterator{n: t.findLess(key).next[0]}
 }
 
@@ -128,6 +143,8 @@ func (t *Memtable) set(key []byte, e Entry) {
 
 // Iterator returns an iterator positioned at the smallest key.
 func (t *Memtable) Iterator() *Iterator {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	return &Iterator{n: t.head.next[0]}
 }
 

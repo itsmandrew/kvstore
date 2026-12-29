@@ -2,9 +2,11 @@ package memtable_test
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -235,6 +237,120 @@ func TestMatchesModel(t *testing.T) {
 		}
 		i++
 	}
+	if i != len(keys) {
+		t.Fatalf("iterator yielded %d entries, want %d", i, len(keys))
+	}
+
+	if m.Size() != wantSize {
+		t.Fatalf("Size() = %d, want %d", m.Size(), wantSize)
+	}
+}
+
+func TestConcurrentAccess(t *testing.T) {
+	const (
+		writers  = 8
+		readers  = 4
+		steps    = 5_000
+		keySpace = 20 // keys per writer
+	)
+
+	watchdog := time.AfterFunc(30*time.Second, func() {
+		panic("TestConcurrentAccess hung: probably a deadlock")
+	})
+
+	defer watchdog.Stop()
+
+	m := memtable.New()
+	models := make([]map[string]memtable.Entry, writers) // one model per writer
+
+	// Each writer owns its own keys, so its final state is known exactly.
+	var writerWG sync.WaitGroup
+	for w := 0; w < writers; w++ {
+		models[w] = map[string]memtable.Entry{}
+		writerWG.Add(1)
+
+		go func() {
+			defer writerWG.Done()
+
+			rng := rand.New(rand.NewPCG(uint64(w), 1))
+			model := models[w]
+
+			for step := 0; step < steps; step++ {
+				key := fmt.Sprintf("w%d-k%02d", w, rng.IntN(keySpace))
+
+				if rng.IntN(3) == 0 {
+					m.Delete([]byte(key))
+					model[key] = memtable.Entry{Type: record.TypeDelete}
+				} else {
+					value := fmt.Sprintf("v%d", step)
+					m.Put([]byte(key), []byte(value))
+					model[key] = memtable.Entry{Value: []byte(value), Type: record.TypePut}
+				}
+			}
+		}()
+	}
+	// Reads hit any writer's keys while the writers are running
+	stop := make(chan struct{})
+	var readerWG sync.WaitGroup
+	for r := 0; r < readers; r++ {
+		readerWG.Add(1)
+
+		go func() {
+			defer readerWG.Done()
+			rng := rand.New(rand.NewPCG(uint64(100+r), 1))
+
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				key := fmt.Sprintf("w%d-k%02d", rng.IntN(writers), rng.IntN(keySpace))
+				m.Get([]byte(key))
+				m.Size()
+			}
+		}()
+	}
+	writerWG.Wait()
+	close(stop)
+	readerWG.Wait()
+
+	// No one is writing now, so it is safe to iterate and compare
+	merged := map[string]memtable.Entry{}
+	for _, model := range models {
+		maps.Copy(merged, model)
+	}
+
+	checkContents(t, m, merged)
+
+}
+
+// checkContents fails if m's iteration order, entries or Size differ from model.
+func checkContents(t *testing.T, m *memtable.Memtable, model map[string]memtable.Entry) {
+	t.Helper()
+
+	keys := make([]string, 0, len(model))
+	wantSize := 0
+	for k, e := range model {
+		keys = append(keys, k)
+		wantSize += len(k) + len(e.Value)
+	}
+	sort.Strings(keys)
+
+	i := 0
+	for it := m.Iterator(); it.Valid(); it.Next() {
+		if i >= len(keys) {
+			t.Fatalf("iterator yielded extra key %q", it.Key())
+		}
+
+		want := model[keys[i]]
+		if string(it.Key()) != keys[i] || it.Type() != want.Type || string(it.Value()) != string(want.Value) {
+			t.Fatalf("entry %d = (%q, %q, %v), want (%q, %q, %v)",
+				i, it.Key(), it.Value(), it.Type(), keys[i], want.Value, want.Type)
+		}
+		i++
+	}
+
 	if i != len(keys) {
 		t.Fatalf("iterator yielded %d entries, want %d", i, len(keys))
 	}
