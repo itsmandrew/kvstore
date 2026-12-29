@@ -1,7 +1,10 @@
 package memtable_test
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"slices"
+	"sort"
 	"testing"
 
 	"github.com/itsmandrew/kvstore/internal/memtable"
@@ -170,4 +173,66 @@ func TestSize(t *testing.T) {
 
 	m.Put([]byte("bb"), []byte("xx")) // tombstone replaced by a put: value 0 -> 2
 	check("put over a tombstone", 9)
+}
+
+func TestMatchesModel(t *testing.T) {
+	const (
+		seed1, seed2 = 1, 2
+		steps        = 10_000
+		keySpace     = 50
+	)
+
+	rng := rand.New(rand.NewPCG(seed1, seed2))
+	m := memtable.New()
+	model := map[string]memtable.Entry{}
+
+	for step := 0; step < steps; step++ {
+		key := fmt.Sprintf("k%02d", rng.IntN(keySpace))
+
+		switch rng.IntN(3) {
+		case 0: // Put
+			value := fmt.Sprintf("v%d", step) // Unique per step, so stale value visibile
+			m.Put([]byte(key), []byte(value))
+			model[key] = memtable.Entry{Value: []byte(value), Type: record.TypePut}
+		case 1: // Delete
+			m.Delete([]byte(key))
+			model[key] = memtable.Entry{Type: record.TypeDelete}
+		case 2: // Get
+			got, gotOK := m.Get([]byte(key))
+			want, wantOK := model[key]
+
+			if gotOK != wantOK || got.Type != want.Type || string(got.Value) != string(want.Value) {
+				t.Fatalf("step %d (seed %d,%d): Get (%s) = (%v, %v), want (%v, %v)", step, seed1, seed2, key, got, gotOK, want, wantOK)
+			}
+		}
+	}
+
+	// Whole table check: same keys, same order, same entries, same size
+	keys := make([]string, 0, len(model))
+	wantSize := 0
+	for k, e := range model {
+		keys = append(keys, k)
+		wantSize += len(k) + len(e.Value)
+	}
+	sort.Strings(keys)
+
+	i := 0
+	for it := m.Iterator(); it.Valid(); it.Next() {
+		if i >= len(keys) {
+			t.Fatalf("iterator yielded extra key %q", it.Key())
+		}
+		want := model[keys[i]]
+		if string(it.Key()) != keys[i] || it.Type() != want.Type || string(it.Value()) != string(want.Value) {
+			t.Fatalf("entry %d = (%q, %q, %v), want (%q, %q, %v)",
+				i, it.Key(), it.Value(), it.Type(), keys[i], want.Value, want.Type)
+		}
+		i++
+	}
+	if i != len(keys) {
+		t.Fatalf("iterator yielded %d entries, want %d", i, len(keys))
+	}
+
+	if m.Size() != wantSize {
+		t.Fatalf("Size() = %d, want %d", m.Size(), wantSize)
+	}
 }
