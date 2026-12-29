@@ -73,8 +73,12 @@ func (t *Memtable) Delete(key []byte) {
 	t.set(key, e)
 }
 
+// Size returns the approximate number of bytes of keys and values stored.
+// The store uses it to decide when the memtable is full and should be flushed.
 func (t *Memtable) Size() int { return t.size }
 
+// Seek returns an iterator positioned at the first key >= key.
+// It is invalid right away if every key is smaller.
 func (t *Memtable) Seek(key []byte) *Iterator {
 	x := t.head
 	for lvl := t.height - 1; lvl >= 0; lvl-- {
