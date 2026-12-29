@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/itsmandrew/kvstore/internal/memtable"
 	"github.com/itsmandrew/kvstore/internal/record"
@@ -181,6 +182,12 @@ func TestMatchesModel(t *testing.T) {
 		steps        = 10_000
 		keySpace     = 50
 	)
+
+	// A broken skip list can loop forever. Fail loudly instead of hanging.
+	watchdog := time.AfterFunc(10*time.Second, func() {
+		panic("TestMatchesModel hung: the skip list probably has a cycle")
+	})
+	defer watchdog.Stop()
 
 	rng := rand.New(rand.NewPCG(seed1, seed2))
 	m := memtable.New()
