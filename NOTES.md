@@ -63,6 +63,22 @@ with a write-ahead log. Part 2 (the LSM tree) is next.
 - **The catch:** a cached handle goes stale when `Merge` replaces a file. A `Get` then returns the wrong value with no error. The stress test caught it (`record: corrupt`), so handles are dropped when a segment is replaced or deleted.
 - My first benchmark had `wg.Wait()` inside the loop that starts the writers, so "64 writers" ran one at a time.
 
+## Step 11: Memtable (skip list)
+
+- A skip list in `internal/memtable`: max height 12, p = 0.5. Level 0 is the full sorted list, upper levels are express lanes. Search is O(log n) with no rebalancing.
+- A delete is a tombstone entry, never a removal. `Get` returns `(Entry, found)`, so "deleted" (stop searching) stays distinct from "never seen" (keep looking in older files).
+- `Size()` counts key and value bytes, so the store can decide when to flush. An overwrite changes it by the difference in value length.
+- **Differential test:** 10,000 random ops on 50 keys against a plain map, then a full ordered comparison. I broke the code three ways to check it. A wrong comparison in `Get` and a wrong `Size` update were both caught. Swapping the two link lines made a node point at itself, and the test hung instead of failing, so it now has a 10 second watchdog.
+- **Locking:** one `RWMutex`. Many readers, one writer. A concurrent test failed under `-race` before the lock and passes after.
+- **Iterators are not locked.** Walking one while writes happen is not allowed, so a full memtable must be frozen before it is flushed.
+- **What a lock-free version would need:**
+  - Atomic pointers for every `next[i]`, with atomic loads in every walk.
+  - Build a node completely, then publish it with one pointer swing.
+  - Link with compare-and-swap, level 0 first, and retry from a fresh walk when it fails.
+  - Never remove nodes (tombstones already do this). Overwriting becomes an atomic swap to an immutable entry. `size` and `height` become atomics.
+  - Go's garbage collector handles freeing nodes, which is the hard part in C++.
+- **Why I did not build it:** the store has one writer (the group commit worker), so the only contention is readers against one writer. An `RWMutex` is enough. (Inferred, not measured.)
+
 ## Still open
 
 - No file lock, readers wait during an fsync, and `Merge` blocks everything.
