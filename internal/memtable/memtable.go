@@ -17,12 +17,14 @@ type node struct {
 	next  []*node // next[i] is the following node at level i
 }
 
-// Iterator walks the memtable in key order. Tombstones are included.
+// Iterator walks the memtable in key order, tombstones included.
+// Do not use it while the memtable is taking writes.
 type Iterator struct {
 	n *node
 }
 
-// Entry is what memtable stores for one key.
+// Entry is what the memtable stores for one key.
+// Values you get back are not copies, so do not modify them.
 type Entry struct {
 	Value []byte
 	Type  record.Type
@@ -49,47 +51,40 @@ func (t *Memtable) Put(key, value []byte) {
 	t.set(key, e)
 }
 
-// Get returns entry for key. The bool is false if the key was never written.
+// Get returns the entry for key, or false if it was never written.
 func (t *Memtable) Get(key []byte) (Entry, bool) {
-	x := t.head
-	for lvl := t.height - 1; lvl >= 0; lvl-- {
-		for x.next[lvl] != nil && bytes.Compare(x.next[lvl].key, key) < 0 {
-			x = x.next[lvl]
-		}
-	}
-
-	// x is the last node smaller than key. the next node on level 0 is either
-	// the key itself or something bigger.
-	if n := x.next[0]; n != nil && bytes.Equal(n.key, key) {
+	if n := t.findLess(key).next[0]; n != nil && bytes.Equal(n.key, key) {
 		return n.entry, true
 	}
 	return Entry{}, false
 }
 
-// Delete records a tombstone for key. The key stays in the table so it can shadow
-// older values in files on disk.
+// Delete records a tombstone for key. The key stays so it can shadow older files.
 func (t *Memtable) Delete(key []byte) {
 	e := Entry{Type: record.TypeDelete}
 	t.set(key, e)
 }
 
-// Size returns the approximate number of bytes of keys and values stored.
-// The store uses it to decide when the memtable is full and should be flushed.
+// Size returns the approximate bytes of keys and values stored.
 func (t *Memtable) Size() int { return t.size }
 
-// Seek returns an iterator positioned at the first key >= key.
-// It is invalid right away if every key is smaller.
+// Seek returns an iterator at the first key >= key.
 func (t *Memtable) Seek(key []byte) *Iterator {
+	return &Iterator{n: t.findLess(key).next[0]}
+}
+
+// findLess returns the last node with a key smaller than key, or the head.
+func (t *Memtable) findLess(key []byte) *node {
 	x := t.head
 	for lvl := t.height - 1; lvl >= 0; lvl-- {
 		for x.next[lvl] != nil && bytes.Compare(x.next[lvl].key, key) < 0 {
 			x = x.next[lvl]
 		}
 	}
-	return &Iterator{n: x.next[0]}
+	return x
 }
 
-// set stores e under key in the skip list, replacing any existing entry.
+// set stores e under key, replacing any existing entry.
 func (t *Memtable) set(key []byte, e Entry) {
 	// prev[i] is the last node at level i whose key is smaller than key.
 	var prev [maxHeight]*node
@@ -102,7 +97,7 @@ func (t *Memtable) set(key []byte, e Entry) {
 		prev[lvl] = x
 	}
 
-	// Level 0 is the full sorted list. If the next node is our key, overwrite it.
+	// If the key already exists, overwrite it.
 	if n := prev[0].next[0]; n != nil && bytes.Equal(n.key, key) {
 		t.size += len(e.Value) - len(n.entry.Value) // key is already counted
 		n.entry = e
@@ -148,11 +143,10 @@ func (it *Iterator) Key() []byte { return it.n.key }
 // Value returns the current value. It is empty for a tombstone.
 func (it *Iterator) Value() []byte { return it.n.entry.Value }
 
-// Type returns record.TypePut or record.TypeDelete
+// Type returns record.TypePut or record.TypeDelete.
 func (it *Iterator) Type() record.Type { return it.n.entry.Type }
 
-// randomHeight flips a coin: heads adds a level. About half of all nodes
-// get height 1, a quarter get 2, and so on, up to maxHeight
+// randomHeight returns 1 half the time, 2 a quarter of the time, and so on.
 func randomHeight() int {
 	h := 1
 	for h < maxHeight && rand.IntN(2) == 0 {
