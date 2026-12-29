@@ -81,4 +81,4 @@ with a write-ahead log. Part 2 (the LSM tree) is next.
 
 ## Still open
 
-- No file lock, readers wait during an fsync, and `Merge` blocks everything.
+- Readers wait during an fsync, and `Merge` blocks everything.
