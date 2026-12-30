@@ -61,6 +61,8 @@ Fixed size, so the reader can find everything by reading the last 40 bytes first
 
 `magic` is a constant (for example `0x4B565354`). The reader rejects any file whose magic does not match.
 
+Until bloom filters exist (step 14), the writer sets `bloomOffset` and `bloomSize` to 0. A `bloomSize` of 0 means the file has no bloom block, and the reader skips that step.
+
 ## Read flow
 
 ```
