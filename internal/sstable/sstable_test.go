@@ -1,6 +1,7 @@
 package sstable_test
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -47,5 +48,45 @@ func TestWriteThenGet(t *testing.T) {
 
 	if _, ok, err := r.Get([]byte("zz")); err != nil || ok {
 		t.Fatalf("Get(zz) = (%v, %v), want not found and no error", ok, err)
+	}
+}
+
+func TestAddRejectsKeysOutOfOrder(t *testing.T) {
+	tests := []struct {
+		name string
+		key  string // added after "b"
+	}{
+		{"smaller key", "a"},
+		{"same key", "b"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w, err := sstable.NewWriter(filepath.Join(t.TempDir(), "000001.sst"))
+			if err != nil {
+				t.Fatalf("NewWriter() error: %v", err)
+			}
+
+			if err := w.Add([]byte("b"), []byte("1"), record.TypePut); err != nil {
+				t.Fatalf("Add(b) error: %v", err)
+			}
+
+			err = w.Add([]byte(tt.key), []byte("2"), record.TypePut)
+			if !errors.Is(err, sstable.ErrOutOfOrder) {
+				t.Fatalf("Add(%s) after b: error = %v, want %v", tt.key, err, sstable.ErrOutOfOrder)
+			}
+
+			// A rejected key must not change what the writer remembers: "b" is
+			// still the last key, so adding "b" again is still rejected...
+			err = w.Add([]byte("b"), []byte("3"), record.TypePut)
+			if !errors.Is(err, sstable.ErrOutOfOrder) {
+				t.Fatalf("Add(b) again after a rejected key: error = %v, want %v", err, sstable.ErrOutOfOrder)
+			}
+
+			// ...and a bigger key still works.
+			if err := w.Add([]byte("c"), []byte("4"), record.TypePut); err != nil {
+				t.Fatalf("Add(c) after a rejected key: error = %v", err)
+			}
+		})
 	}
 }
