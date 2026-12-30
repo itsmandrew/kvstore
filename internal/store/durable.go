@@ -12,6 +12,8 @@ import (
 	"github.com/itsmandrew/kvstore/internal/wal"
 )
 
+// DurableStore keeps every key and value in memory and logs each write to a
+// single-file WAL, which it replays on open.
 type DurableStore struct {
 	w    *wal.WAL
 	mu   sync.RWMutex
@@ -81,6 +83,7 @@ func OpenDurableStore(path string, opts ...wal.Option) (*DurableStore, error) {
 	return d, nil
 }
 
+// Put logs the write, then stores it in memory.
 func (d *DurableStore) Put(key, value []byte) error {
 
 	r := record.Record{Type: record.TypePut, Key: key, Value: value}
@@ -100,6 +103,7 @@ func (d *DurableStore) Put(key, value []byte) error {
 	return d.maybeCompact()
 }
 
+// Get returns a copy of the value, or ErrNotFound.
 func (d *DurableStore) Get(key []byte) ([]byte, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -112,6 +116,7 @@ func (d *DurableStore) Get(key []byte) ([]byte, error) {
 	return bytes.Clone(val), nil
 }
 
+// Delete logs the delete, then removes the key from memory.
 func (d *DurableStore) Delete(key []byte) error {
 
 	d.mu.Lock()
@@ -137,6 +142,7 @@ func (d *DurableStore) Close() error {
 	return d.w.Close()
 }
 
+// Compact rewrites the log with one put per live key.
 func (d *DurableStore) Compact() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()

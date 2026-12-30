@@ -23,35 +23,6 @@ const (
 	syncInterval
 )
 
-// Option changes how a WAL is opened
-type Option func(*WAL)
-
-// countingReader counts the bytes read through it
-type countingReader struct {
-	r io.Reader
-	n int64
-}
-
-func (c *countingReader) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	c.n += int64(n)
-	return n, err
-}
-
-// WithSyncPolicy sets when appends are forced to disk
-func WithSyncPolicy(p SyncPolicy) Option {
-	return func(w *WAL) {
-		w.policy = p
-	}
-}
-
-func WithSyncInterval(d time.Duration) Option {
-	return func(w *WAL) {
-		w.policy = syncInterval
-		w.interval = d
-	}
-}
-
 // file is what WAL needs from a file. *os.File satisfies it
 type file interface {
 	io.ReadWriteSeeker
@@ -71,7 +42,37 @@ type WAL struct {
 	done     chan struct{}
 }
 
-// Open opens the log at path, creating if needed.
+// countingReader counts the bytes read through it
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// Option changes how a WAL is opened
+type Option func(*WAL)
+
+// WithSyncPolicy sets when appends are forced to disk
+func WithSyncPolicy(p SyncPolicy) Option {
+	return func(w *WAL) {
+		w.policy = p
+	}
+}
+
+// WithSyncInterval syncs the log every d in the background.
+func WithSyncInterval(d time.Duration) Option {
+	return func(w *WAL) {
+		w.policy = syncInterval
+		w.interval = d
+	}
+}
+
+// Open opens the log at path, creating it if needed.
 func Open(path string, opts ...Option) (*WAL, error) {
 
 	// O_APPEND: writes always go to the end of the file
@@ -138,8 +139,8 @@ func (w *WAL) Append(r record.Record) error {
 	return nil
 }
 
-// Replay calls fn for each record, oldest first.
-// Decides what to with each record, the main use is rebuilding your store after a restart
+// Replay calls fn for each record, oldest first, and returns where the last
+// complete record ends. Its main use is rebuilding a store after a restart.
 func (w *WAL) Replay(fn func(record.Record) error) (int64, error) {
 
 	// Move to byte 0 of the file; ignore new position, check for failure
@@ -171,6 +172,16 @@ func (w *WAL) Replay(fn func(record.Record) error) (int64, error) {
 	}
 }
 
+// Sync flushes the log to disk.
+func (w *WAL) Sync() error {
+	return w.f.Sync()
+}
+
+// Truncate cuts the log down to size bytes.
+func (w *WAL) Truncate(size int64) error {
+	return w.f.Truncate(size)
+}
+
 // Close closes the log file.
 func (w *WAL) Close() error {
 	if w.stop != nil {
@@ -183,14 +194,6 @@ func (w *WAL) Close() error {
 
 	}
 	return w.f.Close()
-}
-
-func (w *WAL) Sync() error {
-	return w.f.Sync()
-}
-
-func (w *WAL) Truncate(size int64) error {
-	return w.f.Truncate(size)
 }
 
 func (w *WAL) startSyncLoop() {

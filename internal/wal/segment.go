@@ -16,32 +16,40 @@ import (
 // SegmentedWAL is a log split into numbered files (000001.log, ...).
 // Only the newest file is written to.
 type SegmentedWAL struct {
-	dir       string
-	maxSize   int64      // Rotate once the active segment passes this
-	f         file       // The active segment
-	id        int        // Its number, e.g. 3 means 000003.log
-	size      int64      // Bytes written to it so far
-	policy    SyncPolicy // when Append syncs
-	interval  time.Duration
-	done      chan struct{}
-	stop      chan struct{}
-	mu        sync.Mutex       // guards f and err
-	err       error            // First write, sync or rotate failure, never cleared
-	onSync    func()           // test seam: called just before fsync of the active segment
-	syncFault func() error     // test seam: a non-nil result fails the fsync
-	rmu       sync.Mutex       // guards readers
-	readers   map[int]*os.File // open read-only handles, one per segment
-	lock      *os.File         // holds the folder lock until Close
+	dir     string
+	maxSize int64    // rotate once the active segment passes this
+	lock    *os.File // holds the folder lock until Close
+
+	// The active segment, guarded by mu.
+	mu   sync.Mutex
+	f    file  // the file being written
+	id   int   // its number, e.g. 3 means 000003.log
+	size int64 // bytes written to it so far
+	err  error // first write, sync or rotate failure, never cleared
+
+	// Syncing.
+	policy   SyncPolicy // when Append syncs
+	interval time.Duration
+	stop     chan struct{} // closed to stop the background sync loop
+	done     chan struct{} // closed by the loop when it has stopped
+
+	// Cached read-only handles, one per segment, guarded by rmu.
+	rmu     sync.Mutex
+	readers map[int]*os.File
+
+	// Test seams.
+	onSync    func()       // called just before each fsync
+	syncFault func() error // a non-nil result fails the fsync
 }
 
 // Location says where a record lives on disk.
 type Location struct {
-	FileID int
-	Offset int64
-	Size   int
+	FileID int   // the segment number
+	Offset int64 // where the record starts in that segment
+	Size   int   // the encoded length of the record
 }
 
-// MergeWriter writes merged records to a temp file, then swaps it in on Commit
+// MergeWriter writes merged records to a temp file, then swaps it in on Commit.
 type MergeWriter struct {
 	dir  string
 	id   int           // the closed segment the result will replace
@@ -50,11 +58,14 @@ type MergeWriter struct {
 	w    *SegmentedWAL // so Commit can drop the handle of the segment it replaces
 }
 
-// SegmentOption changes how a SegmentedWAL is opened
+// SegmentOption changes how a SegmentedWAL is opened.
 type SegmentOption func(*SegmentedWAL)
 
-// syncDir flushes the directory so the new file names survive a crash. It's a veriable
-// so tests can replace it.
+// ErrLocked is returned by OpenDir when another process holds the folder.
+var ErrLocked = errors.New("wal: folder is in use by another store")
+
+// syncDir flushes the directory so new file names survive a crash. It is a
+// variable so tests can replace it.
 var syncDir = func(dir string) error {
 	f, err := os.Open(dir)
 	if err != nil {
@@ -77,6 +88,7 @@ func WithSegmentSyncPolicy(p SyncPolicy) SegmentOption {
 	}
 }
 
+// WithSegmentSyncInterval syncs the active segment every d in the background.
 func WithSegmentSyncInterval(d time.Duration) SegmentOption {
 	return func(s *SegmentedWAL) {
 		s.policy = syncInterval
@@ -84,33 +96,18 @@ func WithSegmentSyncInterval(d time.Duration) SegmentOption {
 	}
 }
 
+// WithSegmentSyncHook calls fn just before each fsync. It is a test seam.
 func WithSegmentSyncHook(fn func()) SegmentOption {
 	return func(s *SegmentedWAL) {
 		s.onSync = fn
 	}
 }
 
+// WithSegmentSyncFault makes an fsync fail when fn returns an error. It is a test seam.
 func WithSegmentSyncFault(fn func() error) SegmentOption {
 	return func(s *SegmentedWAL) {
 		s.syncFault = fn
 	}
-}
-
-var ErrLocked = errors.New("wal: folder is in use by another store")
-
-func lockDir(dir string) (*os.File, error) {
-	f, err := os.OpenFile(filepath.Join(dir, "LOCK"), os.O_CREATE|os.O_RDWR, 0o644)
-	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, ErrLocked
-		}
-		return nil, err
-	}
-	return f, nil
 }
 
 // OpenDir opens the segmented log in dir.
@@ -175,6 +172,23 @@ func OpenDir(dir string, opts ...SegmentOption) (*SegmentedWAL, error) {
 	return s, nil
 }
 
+// lockDir takes an exclusive lock on dir/LOCK without waiting. The lock is
+// released when the returned file is closed.
+func lockDir(dir string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(dir, "LOCK"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, ErrLocked
+		}
+		return nil, err
+	}
+	return f, nil
+}
+
 // Append adds a record to the active segment and syncs it if the policy says so.
 func (s *SegmentedWAL) Append(r record.Record) (Location, error) {
 	return s.append(r, s.policy == SyncAlways)
@@ -224,6 +238,7 @@ func (s *SegmentedWAL) Replay(fn func(r record.Record) error) (int64, error) {
 	})
 }
 
+// ReplayWithLocation is like Replay, and also tells fn where each record lives.
 func (s *SegmentedWAL) ReplayWithLocation(fn func(Location, record.Record) error) (int64, error) {
 	ids, err := listSegments(s.dir)
 	if err != nil {
@@ -263,38 +278,13 @@ func (s *SegmentedWAL) ClosedSegments() ([]int, error) {
 	return closed, nil
 }
 
-// replayFile calls fn for every record in one segment file and returns where
-// the last complete record ends. If tolerateTorn is set, a cut-off last record
-// ends the replay quietly instead of failing.
-func replayFile(dir string, id int, tolerateTorn bool, fn func(Location, record.Record) error) (int64, error) {
-	f, err := os.Open(segmentPath(dir, id))
+// Read returns the record stored at loc.
+func (s *SegmentedWAL) Read(loc Location) (record.Record, error) {
+	f, err := s.reader(loc.FileID)
 	if err != nil {
-		return 0, err
+		return record.Record{}, err
 	}
-	defer func() { _ = f.Close() }() // Read-only, close error is not actionable
-	var end int64
-	cr := &countingReader{r: f}
-
-	for {
-		r, err := record.Decode(cr)
-		if errors.Is(err, io.EOF) {
-			return end, nil
-		}
-		if tolerateTorn && errors.Is(err, io.ErrUnexpectedEOF) {
-			return end, nil
-		}
-		if err != nil {
-			return 0, err
-		}
-
-		// Record starts where the last one ended
-		loc := Location{FileID: id, Offset: end, Size: int(cr.n - end)}
-		if err := fn(loc, r); err != nil {
-			return 0, err
-		}
-
-		end = cr.n
-	}
+	return record.Decode(io.NewSectionReader(f, loc.Offset, int64(loc.Size)))
 }
 
 // Truncate cuts the active (newest) segment down to size bytes. After a crash
@@ -348,37 +338,25 @@ func (s *SegmentedWAL) TruncateAt(id int, offset int64) error {
 	return syncDir(s.dir)
 }
 
-// Close closes the active segment.
-func (s *SegmentedWAL) Close() error {
-	if s.stop != nil {
-		close(s.stop)
-		<-s.done
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	var syncErr error
-
-	if s.policy == syncInterval {
-		syncErr = s.f.Sync()
-	}
-	s.dropAllReaders()
-	closeErr := errors.Join(s.err, syncErr, s.f.Close())
-	if s.lock != nil {
-		closeErr = errors.Join(closeErr, s.lock.Close())
-	}
-	return closeErr
-}
-
-// Read returns the record stored at loc.
-func (s *SegmentedWAL) Read(loc Location) (record.Record, error) {
-	f, err := s.reader(loc.FileID)
+// Stats returns how many segment files there are and their total size in bytes.
+func (s *SegmentedWAL) Stats() (segments int, size int64, err error) {
+	ids, err := listSegments(s.dir)
 	if err != nil {
-		return record.Record{}, err
+		return 0, 0, err
 	}
-	return record.Decode(io.NewSectionReader(f, loc.Offset, int64(loc.Size)))
+
+	for _, id := range ids {
+		info, err := os.Stat(segmentPath(s.dir, id))
+		if err != nil {
+			return 0, 0, err
+		}
+		size += info.Size()
+	}
+	return len(ids), size, nil
 }
 
+// BeginMerge starts rewriting closed segment id into a temp file. Nothing
+// changes on disk until Commit.
 func (s *SegmentedWAL) BeginMerge(id int) (*MergeWriter, error) {
 	s.mu.Lock()
 	active := s.id
@@ -396,7 +374,7 @@ func (s *SegmentedWAL) BeginMerge(id int) (*MergeWriter, error) {
 	return &MergeWriter{dir: s.dir, id: id, f: f, w: s}, nil
 }
 
-// Append writes r to the temp file and returns where it will live after Commit
+// Append writes r to the temp file and returns where it will live after Commit.
 func (m *MergeWriter) Append(r record.Record) (Location, error) {
 	data := record.Encode(r)
 
@@ -411,6 +389,7 @@ func (m *MergeWriter) Append(r record.Record) (Location, error) {
 	return loc, nil
 }
 
+// Commit syncs the temp file and renames it over the segment it replaces.
 func (m *MergeWriter) Commit() error {
 	if err := m.f.Sync(); err != nil {
 		return errors.Join(err, m.f.Close())
@@ -427,6 +406,17 @@ func (m *MergeWriter) Commit() error {
 	return syncDir(m.dir)
 }
 
+// Abort throws away the unfinished merge and deletes its temp file.
+func (m *MergeWriter) Abort() error {
+	tmp := segmentPath(m.dir, m.id) + ".tmp"
+	err := os.Remove(tmp)
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	return errors.Join(m.f.Close(), err)
+}
+
+// RemoveSegments deletes the closed segments with the given IDs.
 func (s *SegmentedWAL) RemoveSegments(ids []int) error {
 	s.mu.Lock()
 	active := s.id
@@ -449,100 +439,35 @@ func (s *SegmentedWAL) RemoveSegments(ids []int) error {
 	return syncDir(s.dir)
 }
 
-// Abort throws away the unfinished merge and deletes its temp file.
-func (m *MergeWriter) Abort() error {
-	tmp := segmentPath(m.dir, m.id) + ".tmp"
-	err := os.Remove(tmp)
-	if errors.Is(err, os.ErrNotExist) {
-		err = nil
+// Close closes the active segment.
+func (s *SegmentedWAL) Close() error {
+	if s.stop != nil {
+		close(s.stop)
+		<-s.done
 	}
-	return errors.Join(m.f.Close(), err)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var syncErr error
+
+	if s.policy == syncInterval {
+		syncErr = s.f.Sync()
+	}
+	s.dropAllReaders()
+	closeErr := errors.Join(s.err, syncErr, s.f.Close())
+	if s.lock != nil {
+		closeErr = errors.Join(closeErr, s.lock.Close())
+	}
+	return closeErr
 }
 
-// Stats counts the live keys and measures the log.
-func (s *SegmentedWAL) Stats() (segments int, size int64, err error) {
-	ids, err := listSegments(s.dir)
-	if err != nil {
-		return 0, 0, err
-	}
-
-	for _, id := range ids {
-		info, err := os.Stat(segmentPath(s.dir, id))
-		if err != nil {
-			return 0, 0, err
+func (s *SegmentedWAL) sync() error {
+	if s.syncFault != nil {
+		if err := s.syncFault(); err != nil {
+			return err
 		}
-		size += info.Size()
 	}
-	return len(ids), size, nil
-}
-
-// segmentPath returns the path of segment id, e.g. dir/000001.log
-func segmentPath(dir string, id int) string {
-	return filepath.Join(dir, fmt.Sprintf("%06d.log", id))
-}
-
-// rotate closes the active segment and starts the next one.
-func (s *SegmentedWAL) rotate() error {
-	if err := s.f.Sync(); err != nil {
-		return err
-	}
-
-	if err := s.f.Close(); err != nil {
-		return err
-	}
-
-	s.id++
-	f, err := os.OpenFile(segmentPath(s.dir, s.id), os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o644)
-	if err != nil {
-		return err
-	}
-	s.f = f
-	s.size = 0
-	return syncDir(s.dir)
-}
-
-// listSegments returns the IDs of the segment files in dir, oldest first
-func listSegments(dir string) ([]int, error) {
-	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
-
-	if err != nil {
-		return nil, err
-	}
-
-	var ids []int
-	for _, p := range paths {
-		var id int
-		if _, err := fmt.Sscanf(filepath.Base(p), "%d.log", &id); err != nil {
-			continue
-		}
-		ids = append(ids, id)
-	}
-	return ids, nil
-
-}
-
-func (s *SegmentedWAL) startSyncLoop() {
-	s.stop = make(chan struct{})
-	s.done = make(chan struct{})
-
-	go func() {
-		ticker := time.NewTicker(s.interval)
-		defer ticker.Stop()
-		defer close(s.done) // Announce we have stopped
-
-		for {
-			select {
-			case <-ticker.C:
-				s.mu.Lock()
-				if err := s.f.Sync(); err != nil && s.err == nil {
-					s.err = err
-				}
-				s.mu.Unlock()
-			case <-s.stop:
-				return
-			}
-		}
-	}()
+	return s.f.Sync()
 }
 
 // append adds a record to the active segment.
@@ -591,13 +516,48 @@ func (s *SegmentedWAL) append(r record.Record, syncNow bool) (Location, error) {
 	return loc, nil
 }
 
-func (s *SegmentedWAL) sync() error {
-	if s.syncFault != nil {
-		if err := s.syncFault(); err != nil {
-			return err
-		}
+// rotate closes the active segment and starts the next one.
+func (s *SegmentedWAL) rotate() error {
+	if err := s.f.Sync(); err != nil {
+		return err
 	}
-	return s.f.Sync()
+
+	if err := s.f.Close(); err != nil {
+		return err
+	}
+
+	s.id++
+	f, err := os.OpenFile(segmentPath(s.dir, s.id), os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return err
+	}
+	s.f = f
+	s.size = 0
+	return syncDir(s.dir)
+}
+
+func (s *SegmentedWAL) startSyncLoop() {
+	s.stop = make(chan struct{})
+	s.done = make(chan struct{})
+
+	go func() {
+		ticker := time.NewTicker(s.interval)
+		defer ticker.Stop()
+		defer close(s.done) // Announce we have stopped
+
+		for {
+			select {
+			case <-ticker.C:
+				s.mu.Lock()
+				if err := s.f.Sync(); err != nil && s.err == nil {
+					s.err = err
+				}
+				s.mu.Unlock()
+			case <-s.stop:
+				return
+			}
+		}
+	}()
 }
 
 // reader returns a read-only handle for a segment, opening it the first time.
@@ -620,6 +580,8 @@ func (s *SegmentedWAL) reader(id int) (*os.File, error) {
 	return f, nil
 }
 
+// dropReaders closes the cached handles of the given segments, because the
+// files behind them are about to change or go away.
 func (s *SegmentedWAL) dropReaders(ids ...int) {
 	s.rmu.Lock()
 	defer s.rmu.Unlock()
@@ -632,6 +594,7 @@ func (s *SegmentedWAL) dropReaders(ids ...int) {
 	}
 }
 
+// dropAllReaders closes every cached handle.
 func (s *SegmentedWAL) dropAllReaders() {
 	s.rmu.Lock()
 	defer s.rmu.Unlock()
@@ -640,4 +603,63 @@ func (s *SegmentedWAL) dropAllReaders() {
 		_ = f.Close()
 		delete(s.readers, id)
 	}
+}
+
+// replayFile calls fn for every record in one segment file and returns where
+// the last complete record ends. If tolerateTorn is set, a cut-off last record
+// ends the replay quietly instead of failing.
+func replayFile(dir string, id int, tolerateTorn bool, fn func(Location, record.Record) error) (int64, error) {
+	f, err := os.Open(segmentPath(dir, id))
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = f.Close() }() // Read-only, close error is not actionable
+	var end int64
+	cr := &countingReader{r: f}
+
+	for {
+		r, err := record.Decode(cr)
+		if errors.Is(err, io.EOF) {
+			return end, nil
+		}
+		if tolerateTorn && errors.Is(err, io.ErrUnexpectedEOF) {
+			return end, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+
+		// Record starts where the last one ended
+		loc := Location{FileID: id, Offset: end, Size: int(cr.n - end)}
+		if err := fn(loc, r); err != nil {
+			return 0, err
+		}
+
+		end = cr.n
+	}
+}
+
+// segmentPath returns the path of segment id, e.g. dir/000001.log
+func segmentPath(dir string, id int) string {
+	return filepath.Join(dir, fmt.Sprintf("%06d.log", id))
+}
+
+// listSegments returns the IDs of the segment files in dir, oldest first
+func listSegments(dir string) ([]int, error) {
+	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+
+	if err != nil {
+		return nil, err
+	}
+
+	var ids []int
+	for _, p := range paths {
+		var id int
+		if _, err := fmt.Sscanf(filepath.Base(p), "%d.log", &id); err != nil {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+
 }

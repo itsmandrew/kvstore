@@ -10,18 +10,9 @@ import (
 
 const maxGroup = 128 // Most requests one fsync will cover
 
-type request struct {
-	recs []record.Record // Put or Delete: 1 record. Batch (begin, ops, commit)
-	done chan error      // Buffered 1, so the worker never blocks replying
-}
-
-type Stats struct {
-	Keys      int   // Live Keys
-	Segments  int   // Log files
-	Bytes     int64 // Total size of the log on disk, garbage included
-	LiveBytes int64 // Size of the latest record of each live key
-}
-
+// SegmentStore keeps values on disk in a segmented log and only an index in
+// memory: key to where its latest value lives. Writes go through one worker
+// that groups them, so a single fsync can cover many writers.
 type SegmentStore struct {
 	w     *wal.SegmentedWAL
 	mu    sync.RWMutex            // guards index
@@ -33,8 +24,24 @@ type SegmentStore struct {
 	fin     chan struct{} // Closed when the worker exits
 }
 
+// Stats describes the size of a SegmentStore.
+type Stats struct {
+	Keys      int   // Live Keys
+	Segments  int   // Log files
+	Bytes     int64 // Total size of the log on disk, garbage included
+	LiveBytes int64 // Size of the latest record of each live key
+}
+
+// request is one write waiting for the worker.
+type request struct {
+	recs []record.Record // Put or Delete: 1 record. Batch (begin, ops, commit)
+	done chan error      // Buffered 1, so the worker never blocks replying
+}
+
 var _ Store = (*SegmentStore)(nil)
 
+// OpenSegmentStore opens the log in dir and rebuilds the index from it. A batch
+// that has no commit marker at the end of the log is dropped.
 func OpenSegmentStore(dir string, opts ...wal.SegmentOption) (*SegmentStore, error) {
 	w, err := wal.OpenDir(dir, opts...)
 	if err != nil {
@@ -103,10 +110,31 @@ func OpenSegmentStore(dir string, opts ...wal.SegmentOption) (*SegmentStore, err
 	return s, nil
 }
 
+// Put returns once the write is durable (under SyncAlways) and indexed.
 func (s *SegmentStore) Put(key, value []byte) error {
 	return s.submit(record.Record{Type: record.TypePut, Key: key, Value: value})
 }
 
+// Delete returns once the delete is durable (under SyncAlways) and indexed.
+func (s *SegmentStore) Delete(key []byte) error {
+	return s.submit(record.Record{Type: record.TypeDelete, Key: key})
+}
+
+// Apply writes every op in b to the log, then updates the index
+func (s *SegmentStore) Apply(b *Batch) error {
+	if len(b.ops) == 0 {
+		return nil
+	}
+
+	recs := make([]record.Record, 0, len(b.ops)+2)
+	recs = append(recs, record.Record{Type: record.TypeBatchBegin})
+	recs = append(recs, b.ops...)
+	recs = append(recs, record.Record{Type: record.TypeBatchCommit})
+
+	return s.submit(recs...)
+}
+
+// Get reads the value from disk, or returns ErrNotFound.
 func (s *SegmentStore) Get(key []byte) ([]byte, error) {
 	s.mu.RLock()
 	loc, ok := s.index[string(key)]
@@ -122,6 +150,25 @@ func (s *SegmentStore) Get(key []byte) ([]byte, error) {
 	return rec.Value, nil
 }
 
+// Stats returns the number of keys and how big the log is.
+func (s *SegmentStore) Stats() (Stats, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	segments, size, err := s.w.Stats()
+	if err != nil {
+		return Stats{}, err
+	}
+
+	st := Stats{Keys: len(s.index), Segments: segments, Bytes: size}
+	for _, loc := range s.index {
+		st.LiveBytes += int64(loc.Size)
+	}
+	return st, nil
+}
+
+// Merge rewrites the closed segments into one file that holds only live
+// records, and deletes the older segments. Writers and readers wait while it runs.
 func (s *SegmentStore) Merge() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -139,7 +186,8 @@ func (s *SegmentStore) Merge() error {
 	}
 
 	// Find the keys deleted in the closed segments. The clean file keeps a tombstone
-	// for each on that is still deleted, so a stale put left on disk by a crash is cancelled again on replay
+	// for each one that is still deleted, so a stale put left on disk by a crash is
+	// cancelled again on replay
 	tombstones := make(map[string]struct{})
 	_, err = s.w.ReplayWithLocation(func(loc wal.Location, r record.Record) error {
 		if loc.FileID <= target && r.Type == record.TypeDelete {
@@ -189,40 +237,7 @@ func (s *SegmentStore) Merge() error {
 	return s.w.RemoveSegments(closed[:len(closed)-1])
 }
 
-func (s *SegmentStore) Delete(key []byte) error {
-	return s.submit(record.Record{Type: record.TypeDelete, Key: key})
-}
-
-// Apply writes every op in b to the log, then updates the index
-func (s *SegmentStore) Apply(b *Batch) error {
-	if len(b.ops) == 0 {
-		return nil
-	}
-
-	recs := make([]record.Record, 0, len(b.ops)+2)
-	recs = append(recs, record.Record{Type: record.TypeBatchBegin})
-	recs = append(recs, b.ops...)
-	recs = append(recs, record.Record{Type: record.TypeBatchCommit})
-
-	return s.submit(recs...)
-}
-
-func (s *SegmentStore) Stats() (Stats, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	segments, size, err := s.w.Stats()
-	if err != nil {
-		return Stats{}, err
-	}
-
-	st := Stats{Keys: len(s.index), Segments: segments, Bytes: size}
-	for _, loc := range s.index {
-		st.LiveBytes += int64(loc.Size)
-	}
-	return st, nil
-}
-
+// Close stops the worker after it finishes the queued writes, then closes the log.
 func (s *SegmentStore) Close() error {
 	s.closeMu.Lock()
 	if s.closed {
@@ -237,6 +252,29 @@ func (s *SegmentStore) Close() error {
 	return s.w.Close()
 }
 
+// submit queues rec for the worker and waits until it is durable and indexed.
+func (s *SegmentStore) submit(recs ...record.Record) error {
+	for _, rec := range recs {
+		if len(rec.Key)+len(rec.Value) > record.MaxRecordSize {
+			return record.ErrTooLarge
+		}
+	}
+
+	req := &request{recs: recs, done: make(chan error, 1)}
+
+	s.closeMu.RLock()
+	if s.closed {
+		s.closeMu.RUnlock()
+		return ErrClosed
+	}
+
+	s.reqs <- req
+	s.closeMu.RUnlock()
+	return <-req.done
+}
+
+// run is the worker. It takes every waiting request (up to maxGroup) and
+// commits them together, until Close closes the queue.
 func (s *SegmentStore) run() {
 	defer close(s.fin)
 	for first := range s.reqs {
@@ -259,6 +297,8 @@ func (s *SegmentStore) run() {
 	}
 }
 
+// commit appends every record in group, syncs once, then updates the index and
+// answers each request. If anything fails, every request in the group gets the error.
 func (s *SegmentStore) commit(group []*request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -295,25 +335,4 @@ write:
 	for _, r := range group {
 		r.done <- err // Nil means durable and indexed
 	}
-}
-
-// submit queues rec for the worker and waits until it is durable and indexed.
-func (s *SegmentStore) submit(recs ...record.Record) error {
-	for _, rec := range recs {
-		if len(rec.Key)+len(rec.Value) > record.MaxRecordSize {
-			return record.ErrTooLarge
-		}
-	}
-
-	req := &request{recs: recs, done: make(chan error, 1)}
-
-	s.closeMu.RLock()
-	if s.closed {
-		s.closeMu.RUnlock()
-		return ErrClosed
-	}
-
-	s.reqs <- req
-	s.closeMu.RUnlock()
-	return <-req.done
 }
