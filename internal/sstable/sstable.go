@@ -36,6 +36,8 @@ var (
 	ErrCorrupt = errors.New("sstable: corrupt")
 )
 
+type Option func(*Writer)
+
 // Entry is what a table stores for one key.
 type Entry struct {
 	Value []byte
@@ -65,6 +67,10 @@ type Writer struct {
 	hasKey  bool         // false until the first Add
 	offset  int64        // bytes written to f so far
 	index   []indexEntry // one entry per finished block
+}
+
+func WithBlockSize(n int) Option {
+	return func(w *Writer) { w.blockSize = n }
 }
 
 // Open reads the footer and the index of the table at path.
@@ -111,14 +117,19 @@ func (r *Reader) Close() error { return r.f.Close() }
 
 // NewWriter starts a new table. It writes to path+".tmp", and Finish renames
 // that to path, so a half-written table is never visible under its real name.
-func NewWriter(path string) (*Writer, error) {
+func NewWriter(path string, opts ...Option) (*Writer, error) {
 	f, err := os.OpenFile(path+".tmp", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 
 	if err != nil {
 		return nil, err
 	}
 
-	return &Writer{path: path, f: f, blockSize: defaultBlockSize}, nil
+	w := &Writer{path: path, f: f, blockSize: defaultBlockSize}
+	for _, opt := range opts {
+		opt(w)
+	}
+
+	return w, nil
 }
 
 // Add appends an entry. Keys must be added in strictly increasing order.
