@@ -126,3 +126,36 @@ func TestTombstoneRoundTrips(t *testing.T) {
 		t.Fatalf("Get(b) = (%q, %v), want an empty delete", e.Value, e.Type)
 	}
 }
+
+func TestEmptyValueIsStillAPut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "000001.sst")
+	w, err := sstable.NewWriter(path)
+	if err != nil {
+		t.Fatalf("NewWriter() error: %v", err)
+	}
+
+	// Same key shape as a tombstone (no value), but written as a put
+	if err := w.Add([]byte("a"), []byte{}, record.TypePut); err != nil {
+		t.Fatalf("Add(a) error: %v", err)
+	}
+
+	if err := w.Finish(); err != nil {
+		t.Fatalf("Finish() error: %v", err)
+	}
+
+	r, err := sstable.Open(path)
+	if err != nil {
+		t.Fatalf("Open() error: %v", err)
+	}
+
+	t.Cleanup(func() { _ = r.Close() })
+
+	e, ok, err := r.Get([]byte("a"))
+	if err != nil || !ok {
+		t.Fatalf("Get(a) = (%v, %v), want found", ok, err)
+	}
+
+	if e.Type != record.TypePut || len(e.Value) != 0 {
+		t.Fatalf("Get(a) = (%q, %v), want an empty put", e.Value, e.Type)
+	}
+}
