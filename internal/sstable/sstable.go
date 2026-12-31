@@ -45,6 +45,7 @@ type Iterator struct {
 	value []byte
 	valid bool
 	err   error
+	block int
 }
 
 // Iterator returns an iterator positioned at the first entry.
@@ -67,9 +68,20 @@ func (it *Iterator) Valid() bool { return it.valid }
 
 // Next moves to the following entry
 func (it *Iterator) Next() {
-	if len(it.rest) == 0 {
-		it.valid = false
-		return
+
+	// Move on to the next block while this one is used up.
+	for len(it.rest) == 0 {
+		if it.block+1 >= len(it.r.index) {
+			it.valid = false // last block
+			return
+		}
+
+		it.block++
+		it.rest, it.err = it.r.readBlock(it.r.index[it.block])
+		if it.err != nil {
+			it.valid = false
+			return
+		}
 	}
 
 	it.key, it.value, _, it.rest, it.err = decodeEntry(it.rest)
