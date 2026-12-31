@@ -443,6 +443,43 @@ func TestCorruptIndexIsDetected(t *testing.T) {
 	}
 }
 
+func TestCorruptFooterIsDetected(t *testing.T) {
+	// The footer is the last 40 bytes of the file:
+	//   bytes  0-7   bloom offset      bytes 16-23  index offset    bytes 32-35  version
+	//   bytes  8-15  bloom size        bytes 24-31  index size      bytes 36-39  magic
+
+	// Control: an untouched table opens, without this, the test could pass just
+	// because Open rejects every table.
+	const footerSize = 40
+	r, err := sstable.Open(writeABC(t))
+	if err != nil {
+		t.Fatalf("Open() on an untouched table: error = %v", err)
+	}
+
+	_ = r.Close()
+
+	for i := range footerSize {
+		t.Run(fmt.Sprintf("footer_byte_%d", i), func(t *testing.T) {
+			path := writeABC(t)
+
+			st, err := os.Stat(path)
+			if err != nil {
+				t.Fatalf("Stat() error: %v", err)
+			}
+
+			flipByte(t, path, int(st.Size())-footerSize+i)
+			r, err := sstable.Open(path)
+			if err == nil {
+				_ = r.Close()
+			}
+
+			if !errors.Is(err, sstable.ErrCorrupt) {
+				t.Fatalf("Open() error = %v, want ErrCorrupt", err)
+			}
+		})
+	}
+}
+
 // writeABC writes a table with the entries, a, b, c, and returns its path
 func writeABC(t *testing.T) string {
 	t.Helper()
