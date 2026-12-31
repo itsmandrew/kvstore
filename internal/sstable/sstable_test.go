@@ -3,6 +3,7 @@ package sstable_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -408,6 +409,62 @@ func TestCorruptDataBlockIsDetected(t *testing.T) {
 	if !errors.Is(it.Err(), sstable.ErrCorrupt) {
 		t.Fatalf("Err() = %v, want ErrCorrupt", it.Err())
 	}
+}
+
+func TestCorruptIndexIsDetected(t *testing.T) {
+	// Layout of this table:
+	//   data block: 3 entries x 13 bytes (9 header + 1 key + 3 value) + 4 checksum = 43 bytes
+	//   index:      4 keyLen + 1 key + 8 offset + 8 size + 4 checksum              = 25 bytes
+	//   footer:     40 bytes
+	const indexStart, indexLen = 43, 25
+
+	// Control: an untouched table opens. Without this, the test could pass
+	// just because Open rejects every table.
+	r, err := sstable.Open(writeABC(t))
+	if err != nil {
+		t.Fatalf("Open() on an untouched table: error = %v", err)
+	}
+	_ = r.Close()
+
+	for off := indexStart; off < indexStart+indexLen; off++ {
+		t.Run(fmt.Sprintf("byte_%d", off), func(t *testing.T) {
+			path := writeABC(t)
+			flipByte(t, path, off)
+
+			r, err := sstable.Open(path)
+			if err == nil {
+				_ = r.Close()
+			}
+
+			if !errors.Is(err, sstable.ErrCorrupt) {
+				t.Fatalf("Open() error = %v want ErrCorrupt", err)
+			}
+		})
+	}
+}
+
+// writeABC writes a table with the entries, a, b, c, and returns its path
+func writeABC(t *testing.T) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "000001.sst")
+	w, err := sstable.NewWriter(path)
+
+	if err != nil {
+		t.Fatalf("NewWriter() error: %v", err)
+	}
+
+	for _, k := range []string{"a", "b", "c"} {
+		if err := w.Add([]byte(k), []byte("v-"+k), record.TypePut); err != nil {
+			t.Fatalf("Add(%s) error: %v", k, err)
+		}
+	}
+
+	if err := w.Finish(); err != nil {
+		t.Fatalf("Finish() error: %v", err)
+	}
+
+	return path
 }
 
 func flipByte(t *testing.T, path string, off int) {
