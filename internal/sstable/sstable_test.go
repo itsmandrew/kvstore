@@ -1,6 +1,7 @@
 package sstable_test
 
 import (
+	"bytes"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -193,5 +194,48 @@ func TestSingleEntryTable(t *testing.T) {
 		if _, ok, err := r.Get([]byte(k)); err != nil || ok {
 			t.Fatalf("Get(%s) = (%v, %v), want not found and no error", k, ok, err)
 		}
+	}
+}
+
+func TestAddRejectsEntriesLargerThanABlock(t *testing.T) {
+	// Entry is 9 bytes of header + key + value, block needs 4 more bytes for its
+	// checksum. With 64-byte blocks, key + value can be at most 51 bytes.
+	//
+	// The key below is 1 byte, so the value can be 50.
+
+	const blockSize = 64
+	tests := []struct {
+		name     string
+		valueLen int
+		wantErr  error
+	}{
+		{"fit exactly", 50, nil},
+		{"one byte too big", 51, sstable.ErrTooLarge},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "000001.sst")
+
+			w, err := sstable.NewWriter(path, sstable.WithBlockSize(blockSize))
+			if err != nil {
+				t.Fatalf("NewWriter() error: %v", err)
+			}
+
+			err = w.Add([]byte("a"), bytes.Repeat([]byte("x"), tt.valueLen), record.TypePut)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("Add(a, %d bytes): error = %v, want %v", tt.valueLen, err, tt.wantErr)
+			}
+
+			if tt.wantErr == nil {
+				return
+			}
+
+			// Rejected entry must leave no trace: "a" was never added, so
+			// a small "a" is still allowed
+			if err := w.Add([]byte("a"), []byte("x"), record.TypePut); err != nil {
+				t.Fatalf("Add(a) after a rejected entry: error = %v", err)
+			}
+		})
 	}
 }
