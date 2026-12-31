@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/itsmandrew/kvstore/internal/record"
@@ -237,5 +238,46 @@ func TestAddRejectsEntriesLargerThanABlock(t *testing.T) {
 				t.Fatalf("Add(a) after a rejected entry: error = %v", err)
 			}
 		})
+	}
+}
+
+func TestIteratorYieldsEntriesInOrder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "000001.sst")
+
+	w, err := sstable.NewWriter(path)
+	if err != nil {
+		t.Fatalf("NewWriter() error: %v", err)
+	}
+
+	want := []string{"a", "b", "c"}
+	for _, k := range want {
+		if err := w.Add([]byte(k), []byte("v-"+k), record.TypePut); err != nil {
+			t.Fatalf("Add(%s) error: %v", k, err)
+		}
+	}
+
+	if err := w.Finish(); err != nil {
+		t.Fatalf("Finish() error: %v", err)
+	}
+
+	r, err := sstable.Open(path)
+	if err != nil {
+		t.Fatalf("Open() error: %v", err)
+	}
+
+	t.Cleanup(func() { _ = r.Close() })
+
+	var got []string
+	it := r.Iterator()
+	for ; it.Valid(); it.Next() {
+		got = append(got, string(it.Key())+"="+string(it.Value()))
+	}
+
+	if err := it.Err(); err != nil {
+		t.Fatalf("Err() = %v, want nil", err)
+	}
+
+	if !slices.Equal(got, []string{"a=v-a", "b=v-b", "c=v-c"}) {
+		t.Fatalf("iterator yielded %v, want [a=v-a b=v-b c=v-c]", got)
 	}
 }

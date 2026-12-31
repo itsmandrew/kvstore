@@ -37,6 +37,54 @@ var (
 	ErrCorrupt = errors.New("sstable: corrupt")
 )
 
+// Iterator walks every entry of a table in key order.
+type Iterator struct {
+	r     *Reader
+	rest  []byte // entries of the current block that haven't been read yet
+	key   []byte
+	value []byte
+	valid bool
+	err   error
+}
+
+// Iterator returns an iterator positioned at the first entry.
+func (r *Reader) Iterator() *Iterator {
+	it := &Iterator{r: r}
+	if len(r.index) == 0 {
+		return it
+	}
+
+	it.rest, it.err = r.readBlock(r.index[0])
+	if it.err == nil {
+		it.Next()
+	}
+
+	return it
+}
+
+// Valid reports whether the iterator points at an entry.
+func (it *Iterator) Valid() bool { return it.valid }
+
+// Next moves to the following entry
+func (it *Iterator) Next() {
+	if len(it.rest) == 0 {
+		it.valid = false
+		return
+	}
+
+	it.key, it.value, _, it.rest, it.err = decodeEntry(it.rest)
+	it.valid = it.err == nil
+}
+
+// Key returns the current key.
+func (it *Iterator) Key() []byte { return it.key }
+
+// Value returns the current value.
+func (it *Iterator) Value() []byte { return it.value }
+
+// Err returns the first error the iterator hit. Check it after the loop.
+func (it *Iterator) Err() error { return it.err }
+
 // Entry is what a table stores for one key.
 type Entry struct {
 	Value []byte      // empty for a tombstone
@@ -246,21 +294,50 @@ func (r *Reader) Get(key []byte) (Entry, bool, error) {
 		return Entry{}, false, nil
 	}
 
-	buf, err := readAt(r.f, r.index[i].offset, r.index[i].size)
+	block, err := r.readBlock(r.index[i])
 	if err != nil {
 		return Entry{}, false, err
 	}
-
-	block, sum := buf[:len(buf)-crcSize], buf[len(buf)-crcSize:]
-	if crc32.Checksum(block, crcTable) != binary.LittleEndian.Uint32(sum) {
-		return Entry{}, false, ErrCorrupt
-	}
-
 	return findInBlock(block, key)
 }
 
 // Close closes the table file.
 func (r *Reader) Close() error { return r.f.Close() }
+
+// readBlock reads one data block, checks it checksum, and returns it entries without
+// the checksum.
+func (r *Reader) readBlock(e indexEntry) ([]byte, error) {
+	buf, err := readAt(r.f, e.offset, e.size)
+
+	if err != nil {
+		return nil, err
+	}
+
+	block, sum := buf[:len(buf)-crcSize], buf[len(buf)-crcSize:]
+	if crc32.Checksum(block, crcTable) != binary.LittleEndian.Uint32(sum) {
+		return nil, ErrCorrupt
+	}
+
+	return block, nil
+}
+
+// decodeEntry reads the first entry of block and returns the rest of the block.
+func decodeEntry(block []byte) (key, value []byte, typ record.Type, rest []byte, err error) {
+	if len(block) < entryHeaderSize {
+		return nil, nil, 0, nil, ErrCorrupt
+	}
+
+	keyLen := int(binary.LittleEndian.Uint32(block[0:]))
+	valLen := int(binary.LittleEndian.Uint32(block[4:]))
+	typ = record.Type(block[8])
+	end := entryHeaderSize + keyLen + valLen
+
+	if end > len(block) || (typ != record.TypePut && typ != record.TypeDelete) {
+		return nil, nil, 0, nil, ErrCorrupt
+	}
+
+	return block[entryHeaderSize : entryHeaderSize+keyLen], block[entryHeaderSize+keyLen : end], typ, block[end:], nil
+}
 
 // readIndex checks the footer and the index block, and returns the decoded index.
 func readIndex(f *os.File) ([]indexEntry, error) {
