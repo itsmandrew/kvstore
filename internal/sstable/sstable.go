@@ -46,6 +46,7 @@ type Iterator struct {
 	valid bool
 	err   error
 	block int
+	typ   record.Type
 }
 
 // Iterator returns an iterator positioned at the first entry.
@@ -84,7 +85,7 @@ func (it *Iterator) Next() {
 		}
 	}
 
-	it.key, it.value, _, it.rest, it.err = decodeEntry(it.rest)
+	it.key, it.value, it.typ, it.rest, it.err = decodeEntry(it.rest)
 	it.valid = it.err == nil
 }
 
@@ -93,6 +94,9 @@ func (it *Iterator) Key() []byte { return it.key }
 
 // Value returns the current value.
 func (it *Iterator) Value() []byte { return it.value }
+
+// Type returns record.TypePut or record.TypeDelete
+func (it *Iterator) Type() record.Type { return it.typ }
 
 // Err returns the first error the iterator hit. Check it after the loop.
 func (it *Iterator) Err() error { return it.err }

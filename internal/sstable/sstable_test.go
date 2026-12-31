@@ -314,3 +314,54 @@ func TestEmptyTable(t *testing.T) {
 		t.Fatalf("Err() = %v, want nil", err)
 	}
 }
+
+func TestIteratorYieldsTypes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "000001.sst")
+
+	w, err := sstable.NewWriter(path)
+	if err != nil {
+		t.Fatalf("NewWriter() error: %v", err)
+	}
+
+	adds := []struct {
+		key string
+		typ record.Type
+	}{
+		{"a", record.TypePut},
+		{"b", record.TypeDelete},
+		{"c", record.TypePut},
+	}
+
+	for _, a := range adds {
+		if err := w.Add([]byte(a.key), nil, a.typ); err != nil {
+			t.Fatalf("Add(%s) error: %v", a.key, err)
+		}
+	}
+
+	if err := w.Finish(); err != nil {
+		t.Fatalf("Finish() error: %v", err)
+	}
+
+	r, err := sstable.Open(path)
+	if err != nil {
+		t.Fatalf("Open() error: %v", err)
+	}
+
+	t.Cleanup(func() { _ = r.Close() })
+
+	i := 0
+	for it := r.Iterator(); it.Valid(); it.Next() {
+		if i >= len(adds) {
+			t.Fatalf("iterator yielded extra key %q", it.Key())
+		}
+
+		if string(it.Key()) != adds[i].key || it.Type() != adds[i].typ {
+			t.Fatalf("entry %d = (%s, %v), want (%s, %v)", i, it.Key(), it.Type(), adds[i].key, adds[i].typ)
+		}
+		i++
+	}
+
+	if i != len(adds) {
+		t.Fatalf("iterator yielded %d entries, want %d", i, len(adds))
+	}
+}
