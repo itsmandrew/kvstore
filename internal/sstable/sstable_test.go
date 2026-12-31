@@ -3,6 +3,7 @@ package sstable_test
 import (
 	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -363,5 +364,62 @@ func TestIteratorYieldsTypes(t *testing.T) {
 
 	if i != len(adds) {
 		t.Fatalf("iterator yielded %d entries, want %d", i, len(adds))
+	}
+}
+
+func TestCorruptDataBlockIsDetected(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "000001.sst")
+
+	w, err := sstable.NewWriter(path)
+	if err != nil {
+		t.Fatalf("NewWriter() error: %v", err)
+	}
+
+	for _, k := range []string{"a", "b", "c"} {
+		if err := w.Add([]byte(k), []byte("v-"+k), record.TypePut); err != nil {
+			t.Fatalf("Add(%s) error: %v", k, err)
+		}
+	}
+	if err := w.Finish(); err != nil {
+		t.Fatalf("Finish() error: %v", err)
+	}
+
+	// Data block starts at byte 0, bytes 0-8 are the first entry's header, so
+	// byte 9 is the first byte of the key "a"
+	flipByte(t, path, 9)
+
+	// Index and footer are untouched, so the table still opens.
+	r, err := sstable.Open(path)
+	if err != nil {
+		t.Fatalf("Open() error: %v", err)
+	}
+
+	t.Cleanup(func() { _ = r.Close() })
+
+	if e, ok, err := r.Get([]byte("a")); !errors.Is(err, sstable.ErrCorrupt) {
+		t.Fatalf("Get(a) = (%q, %v, %v), want ErrCorrupt", e.Value, ok, err)
+	}
+
+	it := r.Iterator()
+	if it.Valid() {
+		t.Fatalf("Valid() = true on a corrupt block, want false")
+	}
+
+	if !errors.Is(it.Err(), sstable.ErrCorrupt) {
+		t.Fatalf("Err() = %v, want ErrCorrupt", it.Err())
+	}
+}
+
+func flipByte(t *testing.T, path string, off int) {
+	t.Helper()
+
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile() error: %v", err)
+	}
+
+	b[off] ^= 0xFF
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
 	}
 }
