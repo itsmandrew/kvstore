@@ -159,3 +159,39 @@ func TestEmptyValueIsStillAPut(t *testing.T) {
 		t.Fatalf("Get(a) = (%q, %v), want an empty put", e.Value, e.Type)
 	}
 }
+
+func TestSingleEntryTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "000001.sst")
+
+	w, err := sstable.NewWriter(path)
+	if err != nil {
+		t.Fatalf("NewWriter() error: %v", err)
+	}
+
+	if err := w.Add([]byte("m"), []byte("1"), record.TypePut); err != nil {
+		t.Fatalf("Add(m) error: %v", err)
+	}
+
+	if err := w.Finish(); err != nil {
+		t.Fatalf("Finish() error: %v", err)
+	}
+
+	r, err := sstable.Open(path)
+	if err != nil {
+		t.Fatalf("Open() error: %v", err)
+	}
+
+	t.Cleanup(func() { _ = r.Close() })
+
+	e, ok, err := r.Get([]byte("m"))
+	if err != nil || !ok || string(e.Value) != "1" {
+		t.Fatalf("Get(m) = (%q, %v, %v), want (1, true, nil)", e.Value, ok, err)
+	}
+
+	// The only key is both the first and the last key of the table.
+	for _, k := range []string{"a", "z"} {
+		if _, ok, err := r.Get([]byte(k)); err != nil || ok {
+			t.Fatalf("Get(%s) = (%v, %v), want not found and no error", k, ok, err)
+		}
+	}
+}
