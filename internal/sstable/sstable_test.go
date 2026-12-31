@@ -281,3 +281,36 @@ func TestIteratorYieldsEntriesInOrder(t *testing.T) {
 		t.Fatalf("iterator yielded %v, want [a=v-a b=v-b c=v-c]", got)
 	}
 }
+
+func TestEmptyTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "000001.sst")
+
+	w, err := sstable.NewWriter(path)
+	if err != nil {
+		t.Fatalf("NewWriter() error: %v", err)
+	}
+
+	if err := w.Finish(); err != nil {
+		t.Fatalf("Finish() error: %v", err)
+	}
+
+	r, err := sstable.Open(path)
+	if err != nil {
+		t.Fatalf("Open() error: %v", err)
+	}
+
+	t.Cleanup(func() { _ = r.Close() })
+
+	if _, ok, err := r.Get([]byte("a")); err != nil || ok {
+		t.Fatalf("Get(a) = (%v, %v), want not found and no error", ok, err)
+	}
+
+	it := r.Iterator()
+	if it.Valid() {
+		t.Fatalf("Valid() = true on an empty table, want false")
+	}
+
+	if err := it.Err(); err != nil {
+		t.Fatalf("Err() = %v, want nil", err)
+	}
+}
