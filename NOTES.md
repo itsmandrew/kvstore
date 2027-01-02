@@ -63,6 +63,14 @@ with a write-ahead log. Part 2 (the LSM tree) is next.
 - **The catch:** a cached handle goes stale when `Merge` replaces a file. A `Get` then returns the wrong value with no error. The stress test caught it (`record: corrupt`), so handles are dropped when a segment is replaced or deleted.
 - My first benchmark had `wg.Wait()` inside the loop that starts the writers, so "64 writers" ran one at a time.
 
+## Step 10: LSM-tree or B-tree
+
+- **Chose the LSM-tree.** The design notes are in `docs/design.md` (the comparison), `docs/reasoning.md` (the decision), `docs/diagram.md` (write and read path) and `docs/sstable-format.md` (the file format).
+- **Why:** the WAL, group commit, segments and `.tmp` + rename from Part 1 carry over almost unchanged. Writes stay sequential. It also fixes the Bitcask limits: no key order, the whole index must fit in RAM, and the index is rebuilt by replaying every record on open.
+- **Honest reason:** the Bitcask store already does plain `Get` and `Put` well. Part 2 is worth it for what it teaches (memtable, SSTable, bloom filter, compaction), not because Part 1 is broken.
+- **What it costs:** a read may check several files, and compaction rewrites data in the background.
+- **Format decisions:** 4 KiB data blocks, one checksum per block, no prefix compression, tombstones stored as entries, and an entry that cannot fit in one block is rejected. The footer has fields for a bloom block, and they stay 0 until step 14.
+
 ## Step 11: Memtable (skip list)
 
 - A skip list in `internal/memtable`: max height 12, p = 0.5. Level 0 is the full sorted list, upper levels are express lanes. Search is O(log n) with no rebalancing.
@@ -78,6 +86,23 @@ with a write-ahead log. Part 2 (the LSM tree) is next.
   - Never remove nodes (tombstones already do this). Overwriting becomes an atomic swap to an immutable entry. `size` and `height` become atomics.
   - Go's garbage collector handles freeing nodes, which is the hard part in C++.
 - **Why I did not build it:** the store has one writer (the group commit worker), so the only contention is readers against one writer. An `RWMutex` is enough. (Inferred, not measured.)
+
+## Step 12: SSTable writer and reader
+
+- **Format:** data blocks, then an index block (last key, offset and size of each block), then a 40-byte footer (bloom offset and size, index offset and size, version, magic). The reader starts from the last 40 bytes. One `Get` costs one block read, and the index is kept in memory.
+- **Writer:** `Add` rejects keys that are not strictly increasing, and entries that cannot fit in a block. `Finish` writes the index and footer, syncs, renames `path.tmp` to `path`, then syncs the folder. A table never exists under its real name until it is complete.
+- **Reader:** `Get` binary-searches the index for the one block that can hold the key, checks its checksum, then scans it. Damage is an error (`ErrCorrupt`), never "not found", because "not found" would let a search go on to older tables.
+- **Iterator:** `Valid`, `Next`, `Key`, `Value`, `Type`, plus `Err`, which has to be checked after the loop. A loop can end because the table is finished or because a block failed to read.
+- **No footer checksum is needed.** Every footer byte has a check of its own: magic, version, bloom fields must be 0, and the index must end exactly where the footer starts. A test flips each of the 40 bytes and every flip is caught.
+- **That last check also protects memory.** With it removed, a flipped high byte of the index size made the reader try to allocate about 280 TB and the process died with `out of memory`. (Measured, in a broken copy.)
+- **Tests (21):** round trip, order check, many blocks, tombstone, empty value, single entry, oversize entry, empty table, iterator, corruption in a data block, a later block, every index byte, every footer byte, every truncation length, `.tmp` handling, and a random round-trip property test over 30 seeds with random block sizes, values and tombstones.
+- **Bugs and holes the tests found:**
+  - `footerSize` was written as 49 instead of 40. `Open` read the footer from the wrong place and every table looked corrupt.
+  - The iterator's `for` loop closed one line too early, so the next block was loaded on every `Next`.
+  - My first out-of-order test passed even if a rejected key was remembered as the last key. It needed a second check: adding the last good key again must still be rejected.
+  - The index corruption test passed for the wrong reason when every table failed to open. It now opens an untouched table first.
+- I broke the code on purpose to check each test, and most of the holes above were found that way. A test that has never failed has not proved anything.
+- **Left open:** a way to discard a writer after a failed `Add` (a flush will need it), whether empty keys are allowed, and failing writes or syncs inside `Finish`, which need a fake file that fails on demand.
 
 ## Still open
 
