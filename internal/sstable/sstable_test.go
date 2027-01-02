@@ -480,6 +480,46 @@ func TestCorruptFooterIsDetected(t *testing.T) {
 	}
 }
 
+func TestTruncatedTableIsDetected(t *testing.T) {
+	path := writeABC(t)
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile() error: %v", err)
+	}
+
+	cut := filepath.Join(t.TempDir(), "cut.sst")
+
+	// Control: the whole file opens
+	if err := os.WriteFile(cut, data, 0o644); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+
+	r, err := sstable.Open(cut)
+	if err != nil {
+		t.Fatalf("Open() on the whole file: error = %v", err)
+	}
+
+	_ = r.Close()
+
+	// Every shorter prefix is what a crash in the middle of write could leave.
+	for n := range len(data) {
+		if err := os.WriteFile(cut, data[:n], 0o644); err != nil {
+			t.Fatalf("WriteFile() error: %v", err)
+		}
+
+		r, err := sstable.Open(cut)
+		if err == nil {
+			_ = r.Close()
+		}
+
+		if !errors.Is(err, sstable.ErrCorrupt) {
+			t.Fatalf("Open() on %d of %d bytes: error = %v, want ErrCorrupt", n, len(data), err)
+		}
+	}
+
+}
+
 // writeABC writes a table with the entries, a, b, c, and returns its path
 func writeABC(t *testing.T) string {
 	t.Helper()
@@ -515,5 +555,75 @@ func flipByte(t *testing.T, path string, off int) {
 	b[off] ^= 0xFF
 	if err := os.WriteFile(path, b, 0o644); err != nil {
 		t.Fatalf("WriteFile() error: %v", err)
+	}
+}
+
+func TestCorruptLaterBlockIsDetected(t *testing.T) {
+	// 100 entries of 17 bytes (9 header + 4 key + 4 value). A 64-byte block holds
+	// 3 of them, so every block is 3*17 + 4 checksum = 55 bytes. Block 10 holds
+	// k030, k031 and k032, and starts at byte 10*55.
+	const (
+		n        = 100
+		blockLen = 55
+		damaged  = 10
+	)
+
+	path := filepath.Join(t.TempDir(), "000001.sst")
+
+	w, err := sstable.NewWriter(path, sstable.WithBlockSize(64))
+	if err != nil {
+		t.Fatalf("NewWriter() error: %v", err)
+	}
+
+	for i := range n {
+		key := fmt.Sprintf("k%03d", i)
+		val := fmt.Sprintf("v%03d", i)
+
+		if err := w.Add([]byte(key), []byte(val), record.TypePut); err != nil {
+			t.Fatalf("Add(%s) error: %v", key, err)
+		}
+	}
+
+	if err := w.Finish(); err != nil {
+		t.Fatalf("Finish() error: %v", err)
+	}
+
+	// Byte 9 of a block is the first byte of its first key.
+	flipByte(t, path, damaged*blockLen+9)
+
+	r, err := sstable.Open(path)
+	if err != nil {
+		t.Fatalf("Open() error: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	// Keys in the damaged block fail.
+	for _, k := range []string{"k030", "k031", "k032"} {
+		if _, _, err := r.Get([]byte(k)); !errors.Is(err, sstable.ErrCorrupt) {
+			t.Fatalf("Get(%s) error = %v, want ErrCorrupt", k, err)
+		}
+	}
+
+	// Keys in the blocks around it, and at both ends, still work.
+	for _, k := range []string{"k000", "k029", "k033", "k099"} {
+		e, ok, err := r.Get([]byte(k))
+		if err != nil || !ok || string(e.Value) != "v"+k[1:] {
+			t.Fatalf("Get(%s) = (%q, %v, %v), want (v%s, true, nil)", k, e.Value, ok, err, k[1:])
+		}
+	}
+
+	// The iterator reads the 10 good blocks (30 entries), then stops with the error.
+	got := 0
+	it := r.Iterator()
+	for ; it.Valid(); it.Next() {
+		got++
+	}
+
+	if got != damaged*3 {
+		t.Fatalf("iterator yielded %d entries before stopping, want %d", got, damaged*3)
+	}
+
+	if !errors.Is(it.Err(), sstable.ErrCorrupt) {
+		t.Fatalf("Err() = %v, want ErrCorrupt", it.Err())
 	}
 }
