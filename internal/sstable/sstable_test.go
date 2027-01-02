@@ -678,3 +678,40 @@ func TestTableIsNotVisibleBeforeFinish(t *testing.T) {
 		t.Fatalf("temp file is missing while writing: %v", err)
 	}
 }
+
+func TestStaleTempFileDoesNotLeakIntoANewTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "000001.sst")
+
+	// A crash during an earlier write left junk in the temp file, and it is
+	// longer than the table we are about to write.
+	junk := bytes.Repeat([]byte{0xAB}, 4096)
+	if err := os.WriteFile(path+".tmp", junk, 0o644); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+
+	w, err := sstable.NewWriter(path)
+	if err != nil {
+		t.Fatalf("NewWriter() error: %v", err)
+	}
+
+	if err := w.Add([]byte("a"), []byte("1"), record.TypePut); err != nil {
+		t.Fatalf("Add(a) error: %v", err)
+	}
+
+	if err := w.Finish(); err != nil {
+		t.Fatalf("Finish() error: %v", err)
+	}
+
+	// If old bytes survived past the end of the new table, the footer would
+	// not be the last 40 bytes of the file and Open would fail.
+	r, err := sstable.Open(path)
+	if err != nil {
+		t.Fatalf("Open() error: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	e, ok, err := r.Get([]byte("a"))
+	if err != nil || !ok || string(e.Value) != "1" {
+		t.Fatalf("Get(a) = (%q, %v, %v), want (1, true, nil)", e.Value, ok, err)
+	}
+}
