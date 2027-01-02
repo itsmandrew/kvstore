@@ -627,3 +627,28 @@ func TestCorruptLaterBlockIsDetected(t *testing.T) {
 		t.Fatalf("Err() = %v, want ErrCorrupt", it.Err())
 	}
 }
+
+func TestFinishPublishesTheTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "000001.sst")
+
+	w, err := sstable.NewWriter(path)
+	if err != nil {
+		t.Fatalf("NewWriter() error: %v", err)
+	}
+
+	if err := w.Add([]byte("a"), []byte("1"), record.TypePut); err != nil {
+		t.Fatalf("Add(a) error: %v", err)
+	}
+
+	if err := w.Finish(); err != nil {
+		t.Fatalf("Finish() error: %v", err)
+	}
+
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("table is missing after Finish: %v", err)
+	}
+
+	if _, err := os.Stat(path + ".tmp"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Stat(.tmp) error = %v, want the temp file to be gone", err)
+	}
+}
