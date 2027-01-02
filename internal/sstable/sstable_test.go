@@ -652,3 +652,29 @@ func TestFinishPublishesTheTable(t *testing.T) {
 		t.Fatalf("Stat(.tmp) error = %v, want the temp file to be gone", err)
 	}
 }
+
+func TestTableIsNotVisibleBeforeFinish(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "000001.sst")
+
+	w, err := sstable.NewWriter(path, sstable.WithBlockSize(64))
+	if err != nil {
+		t.Fatalf("NewWriter() error: %v", err)
+	}
+
+	for i := range 20 {
+		key := fmt.Sprintf("k%03d", i)
+		if err := w.Add([]byte(key), []byte("v"), record.TypePut); err != nil {
+			t.Fatalf("Add(%s) error: %v", key, err)
+		}
+	}
+
+	// A crash here leaves only the temp file. The real name must not exist,
+	// so nothing can mistake a half-written table for a finished one.
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Stat(table) error = %v, want it not to exist before Finish", err)
+	}
+
+	if _, err := os.Stat(path + ".tmp"); err != nil {
+		t.Fatalf("temp file is missing while writing: %v", err)
+	}
+}
