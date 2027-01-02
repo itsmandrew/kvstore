@@ -715,3 +715,35 @@ func TestStaleTempFileDoesNotLeakIntoANewTable(t *testing.T) {
 		t.Fatalf("Get(a) = (%q, %v, %v), want (1, true, nil)", e.Value, ok, err)
 	}
 }
+
+func TestFailedFinishRemovesTheTempFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "000001.sst")
+
+	// Non-empty directory at the final name makes the rename fail.
+	if err := os.MkdirAll(filepath.Join(path, "inside"), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error: %v", err)
+	}
+
+	w, err := sstable.NewWriter(path)
+	if err != nil {
+		t.Fatalf("NewWriter() error: %v", err)
+	}
+
+	if err := w.Add([]byte("a"), []byte("1"), record.TypePut); err != nil {
+		t.Fatalf("Add(a) error: %v", err)
+	}
+
+	if err := w.Finish(); err == nil {
+		t.Fatalf("Finish() error = nil, want the rename to fail")
+	}
+
+	// A failed write must not leave its temp file behind.
+	if _, err := os.Stat(path + ".tmp"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Stat(.tmp) error = %v, want the temp file to be gone", err)
+	}
+
+	// Whatever was already at the final name is untouched.
+	if _, err := os.Stat(filepath.Join(path, "inside")); err != nil {
+		t.Fatalf("the existing directory was damaged: %v", err)
+	}
+}
